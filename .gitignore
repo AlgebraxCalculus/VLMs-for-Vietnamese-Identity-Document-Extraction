@@ -1,0 +1,57 @@
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets.json
+credentials.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+build/
+dist/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Notebook checkpoints
+.ipynb_checkpoints/
+
+# Dataset and images. CCCD scans are personal identity documents.
+data/
+draft/
+dataset/
+aug/
+
+# Model weights, adapters and downloaded caches
+models/
+checkpoints/
+vietocr_cache/
+*.pth
+*.safetensors
+*.ckpt
+*.gguf
+*.bin
+
+# Per-record evaluation output. Contains real CCCD field values (ID numbers,
+# names, addresses); the aggregate metric reports in result_*/ stay tracked.
+*_preds.jsonl
+*_ocr.jsonl
+
+# Runtime logs
+auto_label.log
+*.log

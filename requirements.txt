@@ -1,0 +1,30 @@
+# CCCD VLM Extraction — labeling, QLoRA fine-tuning, evaluation and serving.
+#   pip install -r requirements.txt
+
+# Core
+torch>=2.1.0
+torchvision>=0.16.0
+accelerate>=0.27.0
+Pillow>=10.0.0
+tqdm>=4.66.0
+
+# Transformers. Minimum version per model family is in src/models/vlm_registry.py:
+# qwen >=4.49.0, internvl >=4.52.1, llama_vision >=4.45.0.
+transformers>=4.49.0
+qwen-vl-utils>=0.0.8
+
+# QLoRA fine-tuning
+peft>=0.10.0
+bitsandbytes>=0.43.0          # Linux/Colab build; on Windows use WSL
+
+# Label review UI
+gradio>=4.0.0
+
+# Serving
+fastapi>=0.110.0
+uvicorn>=0.29.0
+python-multipart>=0.0.9       # required for UploadFile
+pyngrok>=7.0.0                # public URL when serving from Colab
+
+# Optional: faster inference, needs CUDA >= 11.8 + GCC
+# pip install flash-attn --no-build-isolation

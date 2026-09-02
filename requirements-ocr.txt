@@ -1,0 +1,29 @@
+# OCR baselines (PaddleOCR / VietOCR) — only needed by scripts/eval_baseline.py.
+#   pip install -r requirements-ocr.txt
+#
+# Kept separate from requirements.txt: installing paddleocr changes numpy/opencv
+# versions and can break a working torch/transformers install. Prefer a separate
+# environment; if not possible, install this last and re-check `import torch`.
+
+# Detection + recognition. The code handles both the 2.x and 3.x APIs, so no pin.
+# Do NOT swap in paddlepaddle-gpu: it downgrades the nvidia-* wheels torch needs,
+# and --gpu only affects detection speed, never FA/CER.
+paddlepaddle>=2.5.0
+paddleocr>=2.7.0
+
+# VietOCR must be installed with its own command, because it hard-pins
+# pillow==10.2.0, which has no wheel for Python 3.13 and downgrades Pillow:
+#
+#   pip install --no-deps "vietocr>=0.3.11"
+#   pip install einops gdown prefetch-generator lmdb pyyaml
+#
+# --no-deps is safe here: only the inference path is used (Cfg + Predictor), and
+# the pinned packages belong to VietOCR's training path. --no-deps is a per-command
+# flag, so it cannot be declared inside this file.
+#
+# Only the `paddle_vietocr` engine needs it; `paddleocr` runs without it.
+# VietOCR downloads its config and weights from vocr.vn, whose TLS certificate has
+# expired — cache them locally and set VIETOCR_CACHE_DIR (see notebook 06).
+
+# Already in requirements.txt, listed for clarity:
+#   Pillow, numpy, opencv-python (pulled in by paddleocr), torch (VietOCR runs on it)
