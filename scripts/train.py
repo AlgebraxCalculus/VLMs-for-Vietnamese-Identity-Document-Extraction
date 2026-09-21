@@ -229,7 +229,7 @@ def parse_args() -> argparse.Namespace:
         "--max_length",
         type=int,
         default=None,
-        help="Bỏ trống = lấy từ registry theo họ model (Qwen 1536 / InternVL 2560 / Llama 1536)",
+        help="Bỏ trống = lấy từ registry theo họ model (Qwen 2048 / InternVL 3072 / Llama 2048)",
     )
     return p.parse_args()
 

@@ -26,10 +26,15 @@
     "detector": "ppocr_db",
     "recognizer": "vietocr",
     "engine_config": {
-      "engine": "PP-OCR det + VietOCR rec (vgg_transformer)",
-      "from_cache": true
+      "engine": "PP-OCR det + VietOCR vgg_transformer",
+      "detector": "PP-OCR DB",
+      "recognizer": "VietOCR vgg_transformer",
+      "det_limit_side_len": 1024,
+      "device": "cuda:0",
+      "det_device": "cpu",
+      "min_conf": 0.0
     },
-    "ocr_cache": "/content/drive/MyDrive/cccd_project/Data/result/back/eval_paddle_vietocr_back_ocr.jsonl",
+    "ocr_cache": null,
     "trainable_params_pct": null,
     "train_max_length": null
   },
@@ -38,11 +43,12 @@
   "field_fill_rate": 0.9767,
   "ocr_lines_per_image": 15.5,
   "latency_ms": {
-    "p50": 33.9,
-    "p95": 49.6,
-    "mean": 33.7
+    "p50": 10110.7,
+    "p95": 13158.8,
+    "mean": 10330.6
   },
   "ocr_latency_ms": {
-    "mean": 0.0
-  }
+    "mean": 10295.8
+  },
+  "n_from_cache": 0
 }

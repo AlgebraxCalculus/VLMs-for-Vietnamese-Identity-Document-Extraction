@@ -78,23 +78,23 @@
   },
   "llama_vision": {
     "fine_tuned": {
-      "field_accuracy": 0.9736,
-      "cer": 0.0139,
-      "f1": 0.9892,
-      "precision": 0.9936,
-      "recall": 0.9848,
+      "field_accuracy": 0.972,
+      "cer": 0.0144,
+      "f1": 0.9872,
+      "precision": 0.9888,
+      "recall": 0.9856,
       "json_parse_rate": 1.0,
       "peak_vram_mb": 7970.4,
       "latency_ms": {
-        "p50": 14384.2,
-        "p95": 15038.2,
-        "mean": 14190.0
+        "p50": 14549.8,
+        "p95": 15390.8,
+        "mean": 14413.6
       },
       "field_fill_rate": null,
       "ocr_lines_per_image": null,
       "engine_config": null,
       "per_field_accuracy": {
-        "dac_diem_nhan_dang": 0.9068,
+        "dac_diem_nhan_dang": 0.9006,
         "ngay_cap": 0.9876,
         "noi_cap": 1.0,
         "mat_the": 1.0
@@ -110,31 +110,32 @@
         "max_new_tokens": 512,
         "decoding": "greedy (do_sample=False, num_beams=1)",
         "trainable_params_pct": 0.8809,
-        "train_max_length": 2048
+        "train_max_length": 2048,
+        "train_epochs": 2.0
       },
       "source": "/content/drive/MyDrive/cccd_project/Data/result/back/eval_llama_vision_ft_back.json"
     },
     "zero_shot": {
-      "field_accuracy": 0.4798,
-      "cer": 0.6403,
-      "f1": 0.2727,
-      "precision": 0.4097,
-      "recall": 0.2043,
-      "json_parse_rate": 0.9752,
+      "field_accuracy": 0.4736,
+      "cer": 0.6975,
+      "f1": 0.2758,
+      "precision": 0.4126,
+      "recall": 0.2071,
+      "json_parse_rate": 0.9876,
       "peak_vram_mb": 7770.4,
       "latency_ms": {
-        "p50": 5440.2,
-        "p95": 6636.6,
-        "mean": 5649.3
+        "p50": 5447.1,
+        "p95": 6625.5,
+        "mean": 5643.0
       },
       "field_fill_rate": null,
       "ocr_lines_per_image": null,
       "engine_config": null,
       "per_field_accuracy": {
         "dac_diem_nhan_dang": 0.118,
-        "ngay_cap": 0.9441,
+        "ngay_cap": 0.9317,
         "noi_cap": 0.0,
-        "mat_the": 0.8571
+        "mat_the": 0.8447
       },
       "run": {
         "model_key": "llama_vision",
@@ -147,11 +148,12 @@
         "max_new_tokens": 512,
         "decoding": "greedy (do_sample=False, num_beams=1)",
         "trainable_params_pct": null,
-        "train_max_length": null
+        "train_max_length": null,
+        "train_epochs": null
       },
       "source": "/content/drive/MyDrive/cccd_project/Data/result/back/eval_llama_vision_zeroshot_back.json"
     },
-    "delta_fa": 0.4938
+    "delta_fa": 0.4984
   },
   "paddle_vietocr": {
     "rule_based": {
@@ -163,9 +165,9 @@
       "json_parse_rate": 1.0,
       "peak_vram_mb": null,
       "latency_ms": {
-        "p50": 33.9,
-        "p95": 49.6,
-        "mean": 33.7
+        "p50": 10110.7,
+        "p95": 13158.8,
+        "mean": 10330.6
       },
       "field_fill_rate": 0.9767,
       "ocr_lines_per_image": 15.5,
@@ -190,10 +192,15 @@
         "detector": "ppocr_db",
         "recognizer": "vietocr",
         "engine_config": {
-          "engine": "PP-OCR det + VietOCR rec (vgg_transformer)",
-          "from_cache": true
+          "engine": "PP-OCR det + VietOCR vgg_transformer",
+          "detector": "PP-OCR DB",
+          "recognizer": "VietOCR vgg_transformer",
+          "det_limit_side_len": 1024,
+          "device": "cuda:0",
+          "det_device": "cpu",
+          "min_conf": 0.0
         },
-        "ocr_cache": "/content/drive/MyDrive/cccd_project/Data/result/back/eval_paddle_vietocr_back_ocr.jsonl",
+        "ocr_cache": null,
         "trainable_params_pct": null,
         "train_max_length": null
       },

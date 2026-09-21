@@ -114,6 +114,17 @@ def load_ocr_cache(path: str) -> Dict[str, List[OcrLine]]:
     return cache
 
 
+def load_previous_report(path: str) -> dict:
+    """Read the report about to be overwritten; `{}` when absent or unreadable."""
+    report_path = Path(path)
+    if not report_path.is_file():
+        return {}
+    try:
+        return json.loads(report_path.read_text(encoding="utf-8"))
+    except (ValueError, OSError):
+        return {}
+
+
 def main() -> None:
     args = parse_args()
 
@@ -180,6 +191,7 @@ def main() -> None:
     n_lines_total = 0
     n_parse_ok = 0
     n_errors = 0
+    n_from_cache = 0
     fill_sum = 0.0
 
     if args.gpu:
@@ -219,6 +231,8 @@ def main() -> None:
                 image = Image.open(image_path).convert("RGB")
                 preprocess_for_ocr(image, args.image_max_side)
                 lines = engine.read(image)  # type: ignore[union-attr]
+            else:
+                n_from_cache += 1
             ocr_ms.append((time.perf_counter() - started) * 1000)
 
             parsed = parse_ocr_lines(lines, side, canonicalize=args.canonicalize)
@@ -304,13 +318,35 @@ def main() -> None:
 
     if latencies_ms:
         ordered = sorted(latencies_ms)
-        report["latency_ms"] = {
+        timing = {
             "p50": round(statistics.median(ordered), 1),
             "p95": round(ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))], 1),
             "mean": round(statistics.fmean(ordered), 1),
         }
-    if ocr_ms:
+        # A cache hit skips detection+recognition, so the measured time is parser-only.
+        # Like rescore.py, the parser-independent latency is carried over from the
+        # report being overwritten; `latency_ms` is left out when there is none to carry,
+        # rather than set to None, because consumers fall back on a missing key only.
+        if n_from_cache:
+            report["parser_latency_ms"] = timing
+            previous = load_previous_report(args.report_path)
+            if previous.get("latency_ms"):
+                report["latency_ms"] = previous["latency_ms"]
+                report["latency_note"] = (
+                    "latency_ms giữ từ lần chạy OCR đầy đủ trước đó; parser_latency_ms "
+                    "là của lần chấm lại này."
+                )
+            else:
+                report["latency_note"] = (
+                    f"{n_from_cache}/{len(records)} ảnh đọc từ --ocr_cache nên bỏ qua "
+                    f"detection+recognition, và report cũ không có latency để giữ lại. "
+                    f"Chạy lại KHÔNG có --ocr_cache để có latency so sánh được với VLM."
+                )
+        else:
+            report["latency_ms"] = timing
+    if ocr_ms and not n_from_cache:
         report["ocr_latency_ms"] = {"mean": round(statistics.fmean(ocr_ms), 1)}
+    report["n_from_cache"] = n_from_cache
 
     if args.gpu:
         try:
@@ -335,8 +371,11 @@ def main() -> None:
         "FA=%.4f | CER=%.4f | F1=%.4f | fill=%.1f%% | %.1f dòng/ảnh | p50=%sms",
         report["field_accuracy"], report["cer"], report["f1"],
         100 * report["field_fill_rate"], report["ocr_lines_per_image"],
-        report.get("latency_ms", {}).get("p50", "-"),
+        (report.get("latency_ms") or {}).get("p50", "-"),
     )
+    if n_from_cache:
+        logger.warning("⚠ %d/%d ảnh đọc từ cache OCR: %s",
+                       n_from_cache, len(records), report["latency_note"])
     logger.info("✅ Đã lưu báo cáo → %s", report_path)
 
 

@@ -5,7 +5,7 @@ Moi dong dung cung tap test, cung prompt/schema, cung `metrics.evaluate`, cung g
 | Model | FA zero-shot | FA fine-tuned (CI 95%) | Delta FA | CER | micro-F1 | JSON parse | VRAM (GB) | p50/p95 (ms) |
 |---|---|---|---|---|---|---|---|---|
 | /content/drive/MyDrive/cccd_project/Data/models/InternVL3_5-2B-HF | 30.59% | 97.67% [96.58%, 98.76%] | +67.08% | 0.0119 | 99.20% | 100.0% | 2.6 | 10965.3 / 11637.9 |
-| /content/drive/MyDrive/cccd_project/Data/models/Llama-3.2-11B-Vision-Instruct | 47.98% | 97.36% [96.12%, 98.45%] | +49.38% | 0.0139 | 98.92% | 100.0% | 7.8 | 14384.2 / 15038.2 |
+| /content/drive/MyDrive/cccd_project/Data/models/Llama-3.2-11B-Vision-Instruct | 47.36% | 97.20% [95.96%, 98.29%] | +49.84% | 0.0144 | 98.72% | 100.0% | 7.8 | 14549.8 / 15390.8 |
 | /content/drive/MyDrive/cccd_project/Data/models/Qwen2.5-VL-3B-Instruct | 40.06% | 97.83% [96.74%, 98.91%] | +57.77% | 0.0103 | 99.42% | 100.0% | 2.7 | 13230.1 / 14090.9 |
 
 > Delta FA = FA(fine-tuned) - FA(zero-shot): dong gop thuan cua QLoRA.

@@ -19,7 +19,7 @@ Không dùng `train.jsonl` ở bất kỳ khâu nào ⇒ **không có cột Δ F
 
 | Baseline | Detector | Recognizer | FA | CER ↓ | micro-F1 | Trường điền được | Dòng OCR/ảnh | Latency p50/p95 (ms) | Ảnh 1024px |
 |---|---|---|---|---|---|---|---|---|---|
-| PP-OCR det + VietOCR rec (vgg_transformer) | ppocr_db | vietocr | 0.5147 | 0.5644 | 0.6470 | 0.7199 | 16.2 | 46.9 / 72.9 | có |
+| PP-OCR det + VietOCR rec (vgg_transformer) | ppocr_db | vietocr | 0.5147 | 0.5644 | 0.6470 | 0.7199 | 16.2 | 7899.1 / 9721.2 | có |
 | PaddleOCR PP-OCR (det+rec, lang=vi) | ppocr_db | ppocr_crnn | 0.4028 | 0.5723 | 0.3767 | 0.7269 | 17.4 | 23376.8 / 33348.8 | có |
 
 ## Xếp hạng chung (mọi lần chạy)
@@ -31,7 +31,7 @@ Không dùng `train.jsonl` ở bất kỳ khâu nào ⇒ **không có cột Δ F
 | /content/drive/MyDrive/cccd_project/Data/models/Qwen2.5-VL-3B-Instruct | fine_tuned | 0.9375 | 0.0055 | 0.9788 | 19967.3 / 21712.8 |
 | /content/drive/MyDrive/cccd_project/Data/models/Qwen2.5-VL-3B-Instruct | zero_shot | 0.6188 | 0.1660 | 0.7780 | 10275.8 / 11285.7 |
 | /content/drive/MyDrive/cccd_project/Data/models/InternVL3_5-2B-HF | zero_shot | 0.6111 | 0.7765 | 0.6673 | 10337.7 / 11772.4 |
-| PP-OCR det + VietOCR rec (vgg_transformer) | rule_based | 0.5147 | 0.5644 | 0.6470 | 46.9 / 72.9 |
+| PP-OCR det + VietOCR rec (vgg_transformer) | rule_based | 0.5147 | 0.5644 | 0.6470 | 7899.1 / 9721.2 |
 | /content/drive/MyDrive/cccd_project/Data/models/Llama-3.2-11B-Vision-Instruct | zero_shot | 0.4753 | 0.3042 | 0.5775 | 10265.8 / 11437.7 |
 | PaddleOCR PP-OCR (det+rec, lang=vi) | rule_based | 0.4028 | 0.5723 | 0.3767 | 23376.8 / 33348.8 |
 
