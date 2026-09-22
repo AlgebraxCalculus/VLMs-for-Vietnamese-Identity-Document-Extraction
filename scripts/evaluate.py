@@ -146,6 +146,9 @@ def main() -> None:
     # Raw strings are kept so a parser fix can be rescored on CPU (scripts/rescore.py).
     raws: List[str] = []
     latencies_ms: List[float] = []
+    # Generated-token count per image: latency alone cannot say whether a run is slow
+    # because it writes more tokens or because each step costs more.
+    n_new_tokens: List[int] = []
     n_parse_ok = 0
     n_errors = 0
 
@@ -196,6 +199,8 @@ def main() -> None:
             generated_ids_trimmed = [
                 out_ids[len(in_ids):] for in_ids, out_ids in zip(inputs.input_ids, generated_ids)
             ]
+            # Counted before decoding: `skip_special_tokens` drops EOS from the text.
+            n_tok = int(generated_ids_trimmed[0].shape[0])
             output_text = processor.batch_decode(
                 generated_ids_trimmed, skip_special_tokens=True, clean_up_tokenization_spaces=False
             )[0]
@@ -204,13 +209,17 @@ def main() -> None:
             if parsed:
                 n_parse_ok += 1
             preds.append(parsed)
+            # Appended together at the very end of the try: an exception anywhere above
+            # must leave every list the same length, handled once in `except`.
             raws.append(output_text)
+            n_new_tokens.append(n_tok)
 
         except Exception as exc:
             logger.error("❌ Lỗi khi xử lý ảnh %s: %s", rec["image"], exc)
             preds.append({})
             # Must append in lockstep with preds or the lists drift apart.
             raws.append(f"<EXCEPTION> {exc}")
+            n_new_tokens.append(0)
             n_errors += 1
 
     # Per-image predictions are required by the bootstrap CI and McNemar test.
@@ -224,9 +233,10 @@ def main() -> None:
         )
         pred_path.parent.mkdir(parents=True, exist_ok=True)
         with open(pred_path, "w", encoding="utf-8") as f:
-            for rec, pred, gold, raw in zip(records, preds, golds, raws):
+            for rec, pred, gold, raw, n_tok in zip(records, preds, golds, raws, n_new_tokens):
                 f.write(json.dumps(
-                    {"image": rec["image"], "pred": pred, "gold": gold, "raw": raw},
+                    {"image": rec["image"], "pred": pred, "gold": gold, "raw": raw,
+                     "n_new_tokens": n_tok},
                     ensure_ascii=False,
                 ) + "\n")
         logger.info("💾 Đã ghi %d dự đoán (kèm output thô) → %s", len(preds), pred_path)
@@ -257,6 +267,22 @@ def main() -> None:
             "p95": round(ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))], 1),
             "mean": round(statistics.fmean(ordered), 1),
         }
+    generated = [n for n in n_new_tokens if n > 0]
+    if generated:
+        ordered_tok = sorted(generated)
+        p50_tok = statistics.median(ordered_tok)
+        report["gen_tokens"] = {
+            "p50": round(p50_tok, 1),
+            "p95": ordered_tok[min(len(ordered_tok) - 1, int(0.95 * len(ordered_tok)))],
+            "mean": round(statistics.fmean(ordered_tok), 1),
+            "max": max(ordered_tok),
+            "n_hit_cap": sum(1 for n in generated if n >= args.max_new_tokens),
+        }
+        # p50 latency per p50 token: separates "writes more" from "each step costs more".
+        if latencies_ms and p50_tok:
+            report["gen_tokens"]["ms_per_token_p50"] = round(
+                statistics.median(latencies_ms) / p50_tok, 2
+            )
     if torch.cuda.is_available():
         report["peak_vram_mb"] = round(torch.cuda.max_memory_allocated() / 1024**2, 1)
 
@@ -266,10 +292,13 @@ def main() -> None:
         json.dump(report, f, ensure_ascii=False, indent=2)
 
     logger.info(
-        "FA=%.4f | CER=%.4f | F1=%.4f | parse_ok=%.1f%% | p50=%sms",
+        "FA=%.4f | CER=%.4f | F1=%.4f | parse_ok=%.1f%% | p50=%sms | "
+        "token sinh p50=%s (%s ms/token)",
         report["field_accuracy"], report["cer"], report["f1"],
         100 * report["json_parse_rate"],
         report.get("latency_ms", {}).get("p50", "-"),
+        report.get("gen_tokens", {}).get("p50", "-"),
+        report.get("gen_tokens", {}).get("ms_per_token_p50", "-"),
     )
     logger.info("✅ Đã lưu báo cáo → %s", report_path)
 
