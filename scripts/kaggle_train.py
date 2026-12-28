@@ -47,7 +47,7 @@ def find_dataset(input_root: Path, side: str) -> Path:
         raise SystemExit(f"Cần gắn đúng một dataset có {MARKER}, đang thấy {len(found)}")
     info = json.loads((found[0] / MARKER).read_text(encoding="utf-8"))
     if not info["sides"][side]["ready_to_train"]:
-        raise SystemExit(f"Dataset chưa có tập chia theo thẻ cho {side}. Chạy mục 1–4 của notebook 02 "
+        raise SystemExit(f"Dataset chưa có tập chia theo thẻ cho {side}. Chạy mục 1, 2 và 4 của notebook 02 "
                          f"trên Colab (không cần GPU), rồi đồng bộ lại bằng notebook 07.")
     return found[0]
 

@@ -212,7 +212,7 @@ GitHub is the source of the code and Google Drive of the data; Kaggle holds a pr
    GPU T4 x2. It stops before the session limit and the next session continues from there.
 3. `07_sync.ipynb` copies the adapters and reports back to Drive for notebook 05.
 
-Make the split (notebook 02, sections 1–4, no GPU needed) before step 1: Kaggle never splits the
+Make the split (notebook 02, sections 1, 2 and 4, once per side, no GPU needed) before step 1: Kaggle never splits the
 data itself, so every run uses the same manifest.
 
 ### 6. Serve
