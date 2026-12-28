@@ -20,6 +20,7 @@ card photos
   → prepare_dataset write the splits, augment train only
   → train.py        QLoRA fine-tuning (one adapter per card side)
   → evaluate.py     Field Accuracy / CER / micro-F1 on the test split
+  → compare_seeds   merge the seeds, intervals and tests by card
   → app/main.py     FastAPI endpoint returning the JSON
 ```
 
@@ -47,9 +48,9 @@ Supported models: `qwen` (Qwen2.5-VL-3B), `internvl` (InternVL3.5-2B), `llama_vi
 │   ├── data_pipeline/   # auto_label, label_tool, card_split, prepare_dataset
 │   ├── models/          # vlm_registry, lora_setup
 │   ├── baselines/       # ocr_engines, field_parser, ocr_registry
-│   └── utils/           # cccd_schema, metrics, console
+│   └── utils/           # cccd_schema, metrics, card_stats, console
 ├── scripts/             # train, evaluate, eval_baseline, rescore,
-│                        # compare_models, benchmark
+│                        # compare_seeds, compare_models, benchmark
 ├── app/main.py          # FastAPI service
 ├── tests/               # unit tests (CPU)
 ├── notebooks/           # 01 labeling → 06 OCR baseline (Colab)
@@ -182,17 +183,23 @@ python scripts/evaluate.py \
     --test_jsonl data/dataset_card/Front/test.jsonl \
     --adapter_dir checkpoints/qwen-cccd-lora-front \
     --image_root data/Front \
-    --report_path result_front/eval_qwen_ft_front.json
+    --report_path result_card/seed42/front/eval_qwen_ft_front.json
 
-# OCR baseline
+# OCR baseline: nothing is trained, so no seed folder
 python scripts/eval_baseline.py \
     --test_jsonl data/dataset_card/Front/test.jsonl \
     --image_root data/Front --engine paddle_vietocr \
-    --report_path result_front/eval_paddle_vietocr_front.json
+    --report_path result_card/baseline/front/eval_paddle_vietocr_front.json
 
-# Merge reports into comparison tables
-python scripts/compare_models.py --report_dir result_front
+# Merge all seeds: mean, spread between seeds, card-level intervals and paired tests
+python scripts/compare_seeds.py --side front --result_root result_card \
+    --test_jsonl data/dataset_card/Front/test.jsonl --manifest data/split/card_split.json \
+    --out_dir result_card/summary/front
 ```
+
+`compare_seeds.py` leaves out, and names, any run made on another set of images.
+`scripts/compare_models.py --report_dir <dir>` still builds the single-seed table of the first
+experiments.
 
 ### 5. Serve
 
@@ -219,7 +226,7 @@ curl -X POST "http://localhost:8000/extract-cccd/?side=auto" \
 ```bash
 python -m src.baselines.field_parser    # parser smoke test, exits non-zero on failure
 python -m src.utils.metrics             # metric sanity check
-python -m unittest discover -s tests -t .   # card split, label tool, training resume
+python -m unittest discover -s tests -t .   # card split, label tool, training resume, seed comparison
 ```
 
 ## Notes
