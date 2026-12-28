@@ -50,10 +50,11 @@ Supported models: `qwen` (Qwen2.5-VL-3B), `internvl` (InternVL3.5-2B), `llama_vi
 │   ├── baselines/       # ocr_engines, field_parser, ocr_registry
 │   └── utils/           # cccd_schema, metrics, card_stats, console
 ├── scripts/             # train, evaluate, eval_baseline, rescore,
-│                        # compare_seeds, compare_models, benchmark
+│                        # compare_seeds, compare_models, benchmark,
+│                        # cloud_sync, kaggle_train
 ├── app/main.py          # FastAPI service
 ├── tests/               # unit tests (CPU)
-├── notebooks/           # 01 labeling → 06 OCR baseline (Colab)
+├── notebooks/           # 01 labeling → 06 OCR baseline (Colab), 07 sync, 08 Kaggle
 ├── result_front/        # evaluation reports
 ├── result_back/
 ├── requirements.txt
@@ -201,7 +202,20 @@ python scripts/compare_seeds.py --side front --result_root result_card \
 `scripts/compare_models.py --report_dir <dir>` still builds the single-seed table of the first
 experiments.
 
-### 5. Serve
+### 5. Run on Kaggle
+
+GitHub is the source of the code and Google Drive of the data; Kaggle holds a private copy.
+
+1. `notebooks/07_sync.ipynb` on Colab (CPU) uploads the labelled images, the labels and the
+   card split to a **private** Kaggle dataset. It refuses a public one.
+2. `notebooks/08_kaggle_train.ipynb` on Kaggle trains and evaluates, two runs at a time on
+   GPU T4 x2. It stops before the session limit and the next session continues from there.
+3. `07_sync.ipynb` copies the adapters and reports back to Drive for notebook 05.
+
+Make the split (notebook 02, sections 1–4, no GPU needed) before step 1: Kaggle never splits the
+data itself, so every run uses the same manifest.
+
+### 6. Serve
 
 ```bash
 export MODEL_KEY=qwen
@@ -226,7 +240,7 @@ curl -X POST "http://localhost:8000/extract-cccd/?side=auto" \
 ```bash
 python -m src.baselines.field_parser    # parser smoke test, exits non-zero on failure
 python -m src.utils.metrics             # metric sanity check
-python -m unittest discover -s tests -t .   # card split, label tool, training resume, seed comparison
+python -m unittest discover -s tests -t .   # card split, label tool, training resume, seed comparison, sync
 ```
 
 ## Notes
