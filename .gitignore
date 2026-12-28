@@ -38,7 +38,7 @@ dataset/
 aug/
 
 # Model weights, adapters and downloaded caches
-models/
+/models/
 checkpoints/
 vietocr_cache/
 *.pth

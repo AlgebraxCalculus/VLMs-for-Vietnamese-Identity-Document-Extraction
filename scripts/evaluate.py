@@ -257,6 +257,7 @@ def main() -> None:
         "trainable_params_pct": meta.get("trainable_params_pct"),
         "train_max_length": meta.get("max_length"),
         "train_epochs": meta.get("train", {}).get("epochs"),
+        "train_seed": meta.get("train", {}).get("seed"),
     }
     report["json_parse_rate"] = round(n_parse_ok / len(records), 4) if records else 0.0
     report["n_errors"] = n_errors

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
@@ -224,7 +225,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--batch_size", type=int, default=1)
     p.add_argument("--grad_accum", type=int, default=8)
     p.add_argument("--lr", type=float, default=1e-4)
-    p.add_argument("--seed", type=int, default=42)
+    p.add_argument("--seed", type=int, default=42,
+                   help="Seed huấn luyện: khởi tạo LoRA, thứ tự dữ liệu, dropout")
+    p.add_argument("--save_steps", type=int, default=50,
+                   help="Lưu thêm checkpoint mỗi N bước để chạy tiếp khi mất phiên; 0 = chỉ "
+                        "lưu cuối epoch")
     p.add_argument(
         "--max_length",
         type=int,
@@ -232,6 +237,96 @@ def parse_args() -> argparse.Namespace:
         help="Bỏ trống = lấy từ registry theo họ model (Qwen 2048 / InternVL 3072 / Llama 2048)",
     )
     return p.parse_args()
+
+
+def sha256_file(path: str) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
+def build_run_config(args: argparse.Namespace, spec: VLMSpec) -> dict:
+    """Everything that must be unchanged for a checkpoint to be resumed."""
+    return {
+        "model_key": spec.key,
+        # Base name only: the snapshot may sit on Drive in one session, on SSD in the next.
+        "model": Path(args.model_name).name,
+        "seed": args.seed,
+        "epochs": args.epochs,
+        "lr": args.lr,
+        "batch_size": args.batch_size,
+        "grad_accum": args.grad_accum,
+        "compute_dtype": args.compute_dtype,
+        "max_length": args.max_length,
+        "lora_r": args.lora_r,
+        "lora_alpha": args.lora_alpha,
+        "lora_dropout": args.lora_dropout,
+        "train_sha256": sha256_file(args.train_jsonl),
+        "val_sha256": sha256_file(args.val_jsonl),
+    }
+
+
+def claim_output_dir(out: Path, config: dict) -> None:
+    """Tie `out` to one run; refuse to continue or overwrite a different one."""
+    path = out / "run_config.json"
+    if path.exists():
+        with open(path, "r", encoding="utf-8") as f:
+            previous = json.load(f)
+        changed = sorted(k for k in previous.keys() | config.keys()
+                         if previous.get(k) != config.get(k))
+        if changed:
+            detail = ", ".join(f"{k}: {previous.get(k)} → {config.get(k)}" for k in changed)
+            raise RuntimeError(
+                f"{out} đang chứa một run khác cấu hình ({detail}). "
+                f"Dùng --output_dir khác, hoặc xoá thư mục này nếu muốn train lại từ đầu."
+            )
+        return
+    if (out / "adapter_config.json").exists() or any(out.glob("checkpoint-*")):
+        raise RuntimeError(
+            f"{out} có sẵn adapter/checkpoint nhưng không có run_config.json (run bản cũ). "
+            f"Dùng --output_dir khác để không ghi đè kết quả cũ."
+        )
+    out.mkdir(parents=True, exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(config, f, ensure_ascii=False, indent=2)
+
+
+def find_resume_checkpoint(out: Path) -> Optional[Path]:
+    """Newest complete checkpoint. A session killed mid-save leaves a partial one."""
+    steps = sorted(
+        (p for p in out.glob("checkpoint-*") if p.name.split("-")[-1].isdigit()),
+        key=lambda p: int(p.name.split("-")[-1]),
+        reverse=True,
+    )
+    for ckpt in steps:
+        missing = [
+            name for name in ("adapter_model.safetensors", "optimizer.pt", "scheduler.pt")
+            if not (ckpt / name).is_file() or (ckpt / name).stat().st_size == 0
+        ]
+        try:
+            # The Trainer writes this file last.
+            json.loads((ckpt / "trainer_state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            missing.append("trainer_state.json")
+        if not missing:
+            return ckpt
+        logger.warning("Bỏ qua %s: thiếu/hỏng %s", ckpt.name, ", ".join(missing))
+    return None
+
+
+def build_save_callback(every_steps: int):
+    """Extra saves inside an epoch, for resuming only.
+
+    `save_strategy` stays "epoch" because the best checkpoint is chosen among epoch ends;
+    switching it to "steps" would change the model-selection rule.
+    """
+    from transformers import TrainerCallback
+
+    class SaveEverySteps(TrainerCallback):
+        def on_step_end(self, args, state, control, **kwargs):
+            if state.global_step % every_steps == 0 and state.global_step < state.max_steps:
+                control.should_save = True
+            return control
+
+    return SaveEverySteps()
 
 
 def save_run_meta(out_dir: Path, args: argparse.Namespace, spec: VLMSpec, model) -> None:
@@ -259,6 +354,7 @@ def save_run_meta(out_dir: Path, args: argparse.Namespace, spec: VLMSpec, model)
             "effective_batch": args.batch_size * args.grad_accum,
             "compute_dtype": args.compute_dtype,
             "seed": args.seed,
+            "train_sha256": sha256_file(args.train_jsonl),
         },
     }
     path = out_dir / "vlm_meta.json"
@@ -268,7 +364,7 @@ def save_run_meta(out_dir: Path, args: argparse.Namespace, spec: VLMSpec, model)
 
 
 def main() -> None:
-    from transformers import Trainer
+    from transformers import Trainer, set_seed
     args = parse_args()
 
     spec = resolve(args.model_key or args.model_name)
@@ -295,6 +391,15 @@ def main() -> None:
         settings.lora_r, settings.lora_alpha, settings.lora_dropout,
     )
 
+    out = Path(args.output_dir)
+    claim_output_dir(out, build_run_config(args, spec))
+    # Written after the final adapter, so it marks a finished run.
+    if (out / "vlm_meta.json").exists():
+        logger.info("✅ Run này đã train xong trước đó → %s", out)
+        return
+
+    # The Trainer seeds itself only after the LoRA matrices have been initialised.
+    set_seed(args.seed)
     model, processor = load_model_4bit(settings, use_gradient_checkpointing=True)
 
     train_ds = CCCDDataset(args.train_jsonl, args.image_root)
@@ -309,14 +414,16 @@ def main() -> None:
         train_dataset=train_ds,
         eval_dataset=val_ds,
         data_collator=collator,
+        callbacks=[build_save_callback(args.save_steps)] if args.save_steps > 0 else None,
     )
 
-    logger.info("🚀 Bắt đầu fine-tune QLoRA...")
+    checkpoint = find_resume_checkpoint(out)
+    if checkpoint:
+        logger.info("⏩ Chạy tiếp từ %s (seed=%d)", checkpoint, args.seed)
+    else:
+        logger.info("🆕 Bắt đầu huấn luyện từ đầu (seed=%d)", args.seed)
+    trainer.train(resume_from_checkpoint=str(checkpoint) if checkpoint else None)
 
-    logger.info("🆕 Bắt đầu huấn luyện từ đầu với bộ xử lý chuẩn...")
-    trainer.train()
-
-    out = Path(args.output_dir)
     model.save_pretrained(out)
     processor.save_pretrained(out)
     save_run_meta(out, args, spec, model)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import random
@@ -13,11 +14,14 @@ from typing import Dict, List, Tuple
 from PIL import Image, ImageEnhance, ImageFilter
 from tqdm import tqdm
 
+from src.data_pipeline.card_split import load_manifest, split_by_manifest
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
 
 def group_key(image_path: str) -> str:
-    """Each image file is its own group; front and back are independent samples."""
+    """Image-level grouping of the original experiments; photos of one card can leak
+    across splits. Use --split_manifest for the card-level split."""
     return Path(image_path).stem
 
 def load_reviewed(input_path: Path, require_reviewed: bool) -> List[dict]:
@@ -123,6 +127,25 @@ def write_jsonl(records: List[dict], path: Path) -> None:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     logger.info("Đã ghi %d record → %s", len(records), path)
 
+def sha256_file(path: str) -> str:
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+def dataset_key(args: argparse.Namespace) -> dict:
+    """Inputs that decide the content of the dataset."""
+    return {
+        "labels_sha256": sha256_file(args.input),
+        "split_manifest_sha256": sha256_file(args.split_manifest) if args.split_manifest else None,
+        "n_aug": args.n_aug,
+        "seed": args.seed,
+    }
+
+def is_up_to_date(info_path: Path, key: dict) -> bool:
+    if not info_path.exists():
+        return False
+    with open(info_path, "r", encoding="utf-8") as f:
+        info = json.load(f)
+    return all(info.get(k) == v for k, v in key.items())
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Split 80/10/10 + augment train-only")
     parser.add_argument("--input", required=True)
@@ -130,7 +153,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--aug_dir", default="data/aug")
     parser.add_argument("--image_root", default=".")
     parser.add_argument("--n_aug", type=int, default=2)
-    parser.add_argument("--ratios", default="0.8,0.1,0.1")
+    parser.add_argument("--ratios", default="0.8,0.1,0.1",
+                        help="Chỉ dùng khi KHÔNG có --split_manifest")
+    parser.add_argument("--split_manifest", default=None,
+                        help="Manifest của card_split: chia theo thẻ thay vì theo ảnh")
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--allow_unreviewed", action="store_true")
     return parser.parse_args()
@@ -139,14 +165,29 @@ def main() -> None:
     args = parse_args()
     ratios = tuple(float(x) for x in args.ratios.split(","))
     image_root = Path(args.image_root)
+    out_dir = Path(args.out_dir)
+    info_path = out_dir / "dataset_info.json"
+
+    key = dataset_key(args)
+    # Only for the card-level split: the legacy ratios are not part of the key.
+    if args.split_manifest:
+        if is_up_to_date(info_path, key):
+            logger.info("✅ Dataset đã khớp nhãn và cách chia hiện tại, không tạo lại: %s", out_dir)
+            return
+        info_path.unlink(missing_ok=True)
 
     records = load_reviewed(Path(args.input), require_reviewed=not args.allow_unreviewed)
     if not records:
         logger.error("Không có record nào để xử lý!")
         return
 
-    split = split_groups(records, ratios, args.seed)
-    out_dir = Path(args.out_dir)
+    if args.split_manifest:
+        split = split_by_manifest(records, load_manifest(Path(args.split_manifest)))
+        for name, recs in split.items():
+            logger.info("[%s] %d ảnh (chia theo thẻ)", name, len(recs))
+    else:
+        logger.warning("⚠ Chia theo ẢNH: ảnh của cùng một thẻ có thể nằm ở cả train và test")
+        split = split_groups(records, ratios, args.seed)
 
     for name in ("val", "test"):
         clean = [make_clean_record(r, r["image"]) for r in split[name]]
@@ -155,6 +196,15 @@ def main() -> None:
     train_clean = [make_clean_record(r, r["image"]) for r in split["train"]]
     train_aug = augment_train(train_clean, Path(args.aug_dir), image_root, args.n_aug, args.seed)
     write_jsonl(train_aug, out_dir / "train.jsonl")
+
+    # Written last, so its presence means augmentation ran to the end.
+    info = {
+        **key,
+        "n_images": {name: len(recs) for name, recs in split.items()},
+        "n_train_after_aug": len(train_aug),
+    }
+    with open(info_path, "w", encoding="utf-8") as f:
+        json.dump(info, f, ensure_ascii=False, indent=2)
 
     logger.info("✅ Hoàn tất. Dataset tại: %s/", out_dir)
 

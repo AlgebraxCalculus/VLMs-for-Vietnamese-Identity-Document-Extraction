@@ -16,7 +16,8 @@ baselines (PaddleOCR, VietOCR) scored under identical conditions.
 card photos
   → auto_label      draft labels from Qwen2.5-VL-7B
   → label_tool      human review in a Gradio UI  → ground truth
-  → prepare_dataset 80/10/10 split, augment train only
+  → card_split      70/10/20 split by physical card, synthetic images in train only
+  → prepare_dataset write the splits, augment train only
   → train.py        QLoRA fine-tuning (one adapter per card side)
   → evaluate.py     Field Accuracy / CER / micro-F1 on the test split
   → app/main.py     FastAPI endpoint returning the JSON
@@ -43,13 +44,14 @@ Supported models: `qwen` (Qwen2.5-VL-3B), `internvl` (InternVL3.5-2B), `llama_vi
 
 ```text
 ├── src/
-│   ├── data_pipeline/   # auto_label, label_tool, prepare_dataset
+│   ├── data_pipeline/   # auto_label, label_tool, card_split, prepare_dataset
 │   ├── models/          # vlm_registry, lora_setup
 │   ├── baselines/       # ocr_engines, field_parser, ocr_registry
 │   └── utils/           # cccd_schema, metrics, console
 ├── scripts/             # train, evaluate, eval_baseline, rescore,
 │                        # compare_models, benchmark
 ├── app/main.py          # FastAPI service
+├── tests/               # unit tests (CPU)
 ├── notebooks/           # 01 labeling → 06 OCR baseline (Colab)
 ├── result_front/        # evaluation reports
 ├── result_back/
@@ -123,35 +125,68 @@ python -m src.data_pipeline.label_tool \
     --jsonl data/draft/Front_draft.jsonl \
     --front_dir data/Front --back_dir data/Back
 
-python -m src.data_pipeline.prepare_dataset \
-    --input data/draft/Front_draft.jsonl \
-    --out_dir data/dataset/Front --aug_dir data/aug/Front
+# Front images whose labels look wrong or contradict another photo of the same card
+python -m src.data_pipeline.card_split labels \
+    --front data/draft/Front_draft.jsonl --out data/label_issues.json
+
+# Second pass over just those images, card by card
+python -m src.data_pipeline.label_tool --suspect_only \
+    --jsonl data/draft/Front_draft.jsonl --front_dir data/Front
 ```
 
-### 2. Train
+### 2. Split by card
+
+Photos of one physical card must stay in one split, otherwise the test set measures cards
+the model has already seen. The split is made once, for both sides:
+
+```bash
+python -m src.data_pipeline.card_split make \
+    --front data/draft/Front_draft.jsonl --back data/draft/Back_draft.jsonl \
+    --front_dir data/Front --back_names_dir data/Back_new \
+    --back_ocr result_back/eval_paddleocr_back_ocr.jsonl result_back/eval_paddle_vietocr_back_ocr.jsonl \
+    --provenance result_back/provenance_back.json \
+    --out data/split/card_split.json
+
+python -m src.data_pipeline.prepare_dataset \
+    --input data/draft/Front_draft.jsonl --split_manifest data/split/card_split.json \
+    --out_dir data/dataset_card/Front --aug_dir data/aug_card/Front
+
+python -m src.data_pipeline.card_split audit --strict \
+    --manifest data/split/card_split.json --dataset_dir data/dataset_card/Front
+```
+
+Without `--split_manifest`, `prepare_dataset` falls back to the image-level 80/10/10 split of
+the first experiments. The reports in `result_front/` and `result_back/` come from that split.
+
+### 3. Train
 
 ```bash
 python scripts/train.py \
-    --train_jsonl data/dataset/Front/train.jsonl \
-    --val_jsonl   data/dataset/Front/val.jsonl \
+    --train_jsonl data/dataset_card/Front/train.jsonl \
+    --val_jsonl   data/dataset_card/Front/val.jsonl \
     --image_root  data/Front \
     --output_dir  checkpoints/qwen-cccd-lora-front \
     --model_name  Qwen/Qwen2.5-VL-3B-Instruct \
-    --model_key   qwen
+    --model_key   qwen \
+    --seed 42
 ```
 
-### 3. Evaluate
+Running the same command again after an interruption continues from the last complete
+checkpoint. An `--output_dir` that holds a run with another configuration is refused, so use
+one directory per seed.
+
+### 4. Evaluate
 
 ```bash
 python scripts/evaluate.py \
-    --test_jsonl data/dataset/Front/test.jsonl \
+    --test_jsonl data/dataset_card/Front/test.jsonl \
     --adapter_dir checkpoints/qwen-cccd-lora-front \
     --image_root data/Front \
     --report_path result_front/eval_qwen_ft_front.json
 
 # OCR baseline
 python scripts/eval_baseline.py \
-    --test_jsonl data/dataset/Front/test.jsonl \
+    --test_jsonl data/dataset_card/Front/test.jsonl \
     --image_root data/Front --engine paddle_vietocr \
     --report_path result_front/eval_paddle_vietocr_front.json
 
@@ -159,7 +194,7 @@ python scripts/eval_baseline.py \
 python scripts/compare_models.py --report_dir result_front
 ```
 
-### 4. Serve
+### 5. Serve
 
 ```bash
 export MODEL_KEY=qwen
@@ -184,6 +219,7 @@ curl -X POST "http://localhost:8000/extract-cccd/?side=auto" \
 ```bash
 python -m src.baselines.field_parser    # parser smoke test, exits non-zero on failure
 python -m src.utils.metrics             # metric sanity check
+python -m unittest discover -s tests -t .   # card split, label tool, training resume
 ```
 
 ## Notes
