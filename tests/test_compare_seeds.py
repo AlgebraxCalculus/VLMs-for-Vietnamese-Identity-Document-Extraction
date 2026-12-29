@@ -90,10 +90,10 @@ class CompareSeeds(unittest.TestCase):
                 f.write(json.dumps({"image": f"/content/Front/cccd_front_{i}.png", "pred": pred,
                                     "gold": {"so_cccd": "nhãn cũ"}}) + "\n")
 
-    def run_cli(self):
+    def run_cli(self, *extra):
         code = cmp.main(["--result_root", str(self.root / "res"), "--side", "front",
                          "--test_jsonl", str(self.root / "test.jsonl"), "--manifest", str(self.root / "split.json"),
-                         "--out_dir", str(self.root / "out"), "--n_boot", "2000", "--models", "qwen,internvl"])
+                         "--out_dir", str(self.root / "out"), "--n_boot", "2000", "--models", "qwen,internvl", *extra])
         path = self.root / "out" / "comparison_front.json"
         return code, json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
@@ -103,15 +103,16 @@ class CompareSeeds(unittest.TestCase):
         code, out = self.run_cli()
         self.assertEqual(code, 0)
         row = out["runs"]["qwen/fine_tuned"]
-        self.assertEqual((out["n_images"], out["n_cards"], out["n_fields"]), (24, 12, 72))
+        self.assertEqual((out["n_images"], out["n_cards"], out["n_fields"]), (24, 12, 48))
         self.assertAlmostEqual(row["fa_by_seed"]["42"], 1.0)
-        self.assertAlmostEqual(row["fa_by_seed"]["43"], 1 - 12 / 72)
-        self.assertAlmostEqual(row["fa"], 1 - 6 / 72)
+        self.assertAlmostEqual(row["fa_by_seed"]["43"], 1 - 12 / 48)
+        self.assertAlmostEqual(row["fa_with_side"], 1 - 6 / 72)
+        self.assertAlmostEqual(row["whole_side"], 18 / 24)
         self.assertAlmostEqual(row["fa_content"], 1 - 6 / 48)
         self.assertGreater(row["fa_seed_sd"], 0)
         self.assertEqual(row["errors"]["ho_va_ten"], {"unrelated": 6.0})
         self.assertNotIn("fa_no_noi_cap", row)
-        self.assertTrue(row["fa_ci"][0] <= row["fa"] <= row["fa_ci"][1])
+        self.assertTrue(row["fa_ci"][0] <= row["fa_content"] <= row["fa_ci"][1])
         self.assertTrue(any("seed 44" in g for g in out["gaps"]))
 
     def test_clear_difference_is_found_and_none_is_not_invented(self):
@@ -165,9 +166,63 @@ class CompareSeeds(unittest.TestCase):
         self.assertAlmostEqual(row["fa_no_noi_cap"], 1 / 2)
         self.assertEqual(row["errors"]["dac_diem_nhan_dang"], {"diacritic": 4.0})
         self.assertEqual(len(out["label_suspects"]), 4)
-        text = cmp.to_markdown({**out, "gaps": [], "notes": []}, "back")
+        text = cmp.to_markdown({**out, "gaps": [], "notes": [], "review": []}, "back")
         self.assertIn("Bỏ thêm `noi_cap`", text)
         self.assertNotIn("Sẹo", text)
+
+    def test_margin_needs_the_whole_interval_inside_it(self):
+        for model, bad in (("qwen", set()), ("internvl", {0})):
+            self.write_run("seed42", model, "fine_tuned", bad=bad, train_seed=42)
+        pair = lambda out: out["tests"]["Giữa các VLM đã fine-tune"][0]
+        _, none = self.run_cli()
+        self.assertNotIn("a_not_inferior", pair(none))
+        self.assertTrue(any("biên" in g for g in none["gaps"]))
+        _, wide = self.run_cli("--margin", "20")
+        self.assertTrue(pair(wide)["a_not_inferior"] and pair(wide)["b_not_inferior"])
+        # internvl is A: behind by one field of 48, and the interval reaches further down.
+        _, tight = self.run_cli("--margin", "2")
+        self.assertEqual(pair(tight)["a"], "internvl/fine_tuned")
+        self.assertFalse(pair(tight)["a_not_inferior"])
+        self.assertTrue(pair(tight)["b_not_inferior"])
+
+    def test_accuracy_by_card_generation(self):
+        self.write_run("seed42", "qwen", "fine_tuned", bad={0, 1}, train_seed=42)
+        images = {f"cccd_front_{i}": "barcode" if i < 4 else "chip" for i in range(self.n - 2)}
+        (self.root / "gen.json").write_text(json.dumps({"images": images}), encoding="utf-8")
+        _, out = self.run_cli("--generations", str(self.root / "gen.json"))
+        found = out["runs"]["qwen/fine_tuned"]["by_generation"]
+        self.assertAlmostEqual(found["barcode"]["fa"], 6 / 8)
+        self.assertAlmostEqual(found["chip"]["fa"], 1.0)
+        self.assertEqual(out["generation_counts"]["barcode"], {"images": 4, "cards": 2})
+        self.assertEqual(out["generation_unknown"], 2)
+
+    def test_verdicts_survive_a_new_run_and_values_stay_out_of_the_reports(self):
+        self.write_run("seed42", "qwen", "fine_tuned", bad={0, 1}, train_seed=42)
+        self.run_cli()
+        path = self.root / "out" / "review_front.csv"
+        rows = cmp.read_review(path)
+        self.assertEqual([(r["image"], r["label"], r["answer"]) for r in rows],
+                         [("cccd_front_0", "tên 0", "sai"), ("cccd_front_1", "tên 1", "sai")])
+        rows[0]["verdict"] = "nhan_sai"
+        cmp.write_review(path, rows)
+        self.write_run("seed42", "qwen", "fine_tuned", bad={1}, train_seed=42)  # label of photo 0 corrected
+        _, out = self.run_cli()
+        self.assertEqual([r["verdict"] for r in cmp.read_review(path)], ["nhan_sai", ""])
+        self.assertNotIn("tên 0", json.dumps(out, ensure_ascii=False))
+        text = (self.root / "out" / "final_comparison_front.md").read_text(encoding="utf-8")
+        self.assertIn("| Nhãn sai, model đúng | 1 |", text)
+        self.assertNotIn("tên 0", text.lower())
+
+    def test_other_gpu_and_missing_llm_baseline_are_reported(self):
+        self.write_run("seed42", "qwen", "fine_tuned", bad=set(), train_seed=42, environment={"gpu": "L4"})
+        self.write_run("baseline", "paddleocr", "rule_based", bad={1}, environment={"gpu": "T4"})
+        _, out = self.run_cli()
+        self.assertTrue(any("GPU khác nhau" in g for g in out["gaps"]))
+        self.assertTrue(any("OCR + LLM" in g for g in out["gaps"]))
+        self.write_run("baseline", "paddleocr_llm", "ocr_llm", bad={1}, environment={"gpu": "L4"})
+        _, out = self.run_cli()
+        self.assertEqual(len(out["tests"]["VLM fine-tuned so với OCR + LLM"]), 1)
+        self.assertEqual(len(out["tests"]["OCR + LLM so với OCR + luật"]), 1)
 
     def test_uneven_epochs_are_reported(self):
         self.write_run("seed42", "qwen", "fine_tuned", bad=set(), train_seed=42, train_epochs=3)

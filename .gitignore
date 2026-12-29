@@ -51,6 +51,7 @@ vietocr_cache/
 # names, addresses); the aggregate metric reports in result_*/ stay tracked.
 *_preds.jsonl
 *_ocr.jsonl
+review_*.csv
 
 # Runtime logs
 auto_label.log

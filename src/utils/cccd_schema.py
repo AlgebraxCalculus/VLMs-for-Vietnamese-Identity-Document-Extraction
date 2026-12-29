@@ -126,5 +126,23 @@ def build_user_prompt(side: CardSide) -> str:
     return f"{header}\n{MULTILINE_RULE}\n{{\n  {body}\n}}"
 
 
+OCR_SYSTEM_PROMPT: str = (
+    "Bạn là hệ thống điền thông tin Căn cước công dân (CCCD) Việt Nam từ kết quả OCR. "
+    "Chỉ trả về JSON thuần túy, không thêm bất kỳ text hay markdown nào khác."
+)
+
+
+def build_ocr_prompt(side: CardSide, rows: List[str]) -> str:
+    """Prompt of the OCR + LLM baseline: the VLM prompt of that side, word for word, with the
+    OCR text in place of the photo."""
+    text = "\n".join(rows)
+    return (
+        "Không có ảnh. Dưới đây là toàn bộ chữ mà một hệ OCR đọc được trên thẻ, mỗi hàng chữ "
+        "trên thẻ là một dòng, từ trên xuống. OCR có thể sai dấu, sai chữ hoặc tách dòng: hãy "
+        "sửa lỗi chính tả rõ ràng, nhưng không bịa thông tin không có trong văn bản.\n"
+        f"<ocr>\n{text}\n</ocr>\n\n{build_user_prompt(side)}"
+    )
+
+
 def human_value(side: CardSide) -> str:
     return f"<image>\n{build_user_prompt(side)}"

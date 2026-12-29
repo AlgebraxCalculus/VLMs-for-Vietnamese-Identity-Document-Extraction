@@ -29,6 +29,7 @@ from src.models.vlm_registry import SHARED_IMAGE_MAX_SIDE
 from src.utils.cccd_schema import infer_side_from_filename
 from src.utils.console import force_utf8_output
 from src.utils.metrics import evaluate, safe_parse
+from src.utils.run_info import environment, timing
 
 # Must run before basicConfig: logging handlers capture sys.stderr at that point.
 force_utf8_output()
@@ -222,13 +223,16 @@ def main() -> None:
         side = infer_side_from_filename(record["image"])
 
         try:
-            started = time.perf_counter()
             lines = cache.get(image_name)
+            image = None
             if lines is None:
                 image_path = image_root / record["image"]
                 if not image_path.exists():
                     image_path = Path(record["image"])
                 image = Image.open(image_path).convert("RGB")
+            # Reading the file is left out, as in evaluate.py: on Drive it dominates.
+            started = time.perf_counter()
+            if image is not None:
                 preprocess_for_ocr(image, args.image_max_side)
                 lines = engine.read(image)  # type: ignore[union-attr]
             else:
@@ -249,6 +253,7 @@ def main() -> None:
             ocr_rows.append({
                 "image": record["image"],
                 "side": side.value,
+                "ms": None if image is None else round(ocr_ms[-1], 1),
                 "lines": [line.as_dict() for line in lines],
             })
 
@@ -309,6 +314,7 @@ def main() -> None:
         "ocr_cache": args.ocr_cache,
         "trainable_params_pct": None,
         "train_max_length": None,
+        "environment": environment(),
     }
     report["json_parse_rate"] = round(n_parse_ok / len(records), 4) if records else 0.0
     report["n_errors"] = n_errors
@@ -317,21 +323,22 @@ def main() -> None:
     report["ocr_lines_per_image"] = round(n_lines_total / len(records), 1) if records else 0.0
 
     if latencies_ms:
-        ordered = sorted(latencies_ms)
-        timing = {
-            "p50": round(statistics.median(ordered), 1),
-            "p95": round(ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))], 1),
-            "mean": round(statistics.fmean(ordered), 1),
-        }
+        measured = timing(latencies_ms)
         # A cache hit skips detection+recognition, so the measured time is parser-only.
         # Like rescore.py, the parser-independent latency is carried over from the
         # report being overwritten; `latency_ms` is left out when there is none to carry,
         # rather than set to None, because consumers fall back on a missing key only.
         if n_from_cache:
-            report["parser_latency_ms"] = timing
+            report["parser_latency_ms"] = measured
             previous = load_previous_report(args.report_path)
             if previous.get("latency_ms"):
                 report["latency_ms"] = previous["latency_ms"]
+                if previous.get("e2e_latency_ms"):
+                    report["e2e_latency_ms"] = previous["e2e_latency_ms"]
+                # The machine that was timed, not the one that only re-ran the parser.
+                if timed_on := previous.get("run", {}).get("environment"):
+                    report["run"]["environment"] = timed_on
+                report["run"]["engine_config"] = previous.get("run", {}).get("engine_config", engine_info)
                 report["latency_note"] = (
                     "latency_ms giữ từ lần chạy OCR đầy đủ trước đó; parser_latency_ms "
                     "là của lần chấm lại này."
@@ -343,7 +350,7 @@ def main() -> None:
                     f"Chạy lại KHÔNG có --ocr_cache để có latency so sánh được với VLM."
                 )
         else:
-            report["latency_ms"] = timing
+            report["latency_ms"] = report["e2e_latency_ms"] = measured
     if ocr_ms and not n_from_cache:
         report["ocr_latency_ms"] = {"mean": round(statistics.fmean(ocr_ms), 1)}
     report["n_from_cache"] = n_from_cache

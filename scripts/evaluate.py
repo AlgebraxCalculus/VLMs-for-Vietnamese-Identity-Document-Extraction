@@ -22,6 +22,7 @@ from src.models.vlm_registry import (
     SHARED_IMAGE_MAX_SIDE,
     VLMSpec,
     check_available,
+    count_image_tokens,
     images_arg,
     load_processor,
     preprocess_image,
@@ -30,6 +31,7 @@ from src.models.vlm_registry import (
 from src.models.vlm_registry import build_gen_kwargs as _build_gen_kwargs
 from src.utils.cccd_schema import SYSTEM_PROMPT
 from src.utils.metrics import evaluate, safe_parse
+from src.utils.run_info import environment, snapshot_revision, timing
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -85,6 +87,15 @@ def parse_args() -> argparse.Namespace:
     if not args.zero_shot and not args.adapter_dir:
         p.error("cần --adapter_dir, hoặc dùng --zero_shot để chạy base model thuần")
     return args
+
+
+def image_token_count(inputs, config) -> int:
+    """0 when it cannot be counted: a missing statistic must not fail the image."""
+    try:
+        return count_image_tokens(inputs, config)
+    except (AttributeError, KeyError, TypeError) as exc:
+        logger.debug("Không đếm được token ảnh: %s", exc)
+        return 0
 
 
 def load_eval_model(base_model: str, adapter_dir: Optional[str], spec: VLMSpec, zero_shot: bool):
@@ -149,6 +160,9 @@ def main() -> None:
     # Generated-token count per image: latency alone cannot say whether a run is slow
     # because it writes more tokens or because each step costs more.
     n_new_tokens: List[int] = []
+    # From the decoded photo to the parsed answer: the same span eval_baseline.py measures.
+    e2e_ms: List[float] = []
+    n_image_tokens: List[int] = []
     n_parse_ok = 0
     n_errors = 0
 
@@ -167,6 +181,7 @@ def main() -> None:
 
         try:
             image = Image.open(img_path).convert("RGB")
+            started = time.perf_counter()
             # Same resize as training, or the image-token count drifts.
             preprocess_image(image, spec)
             human_text = rec["conversations"][0]["value"].replace("<image>", "").strip()
@@ -187,6 +202,8 @@ def main() -> None:
                 text=[text], images=images_arg([image], spec), return_tensors="pt"
             ).to(model.device)
 
+            n_image_tokens.append(image_token_count(inputs, model.config))
+
             if torch.cuda.is_available():
                 torch.cuda.synchronize()
             t0 = time.perf_counter()
@@ -206,6 +223,7 @@ def main() -> None:
             )[0]
 
             parsed = safe_parse(output_text)
+            e2e_ms.append((time.perf_counter() - started) * 1000)
             if parsed:
                 n_parse_ok += 1
             preds.append(parsed)
@@ -258,15 +276,17 @@ def main() -> None:
         "train_max_length": meta.get("max_length"),
         "train_epochs": meta.get("train", {}).get("epochs"),
         "train_seed": meta.get("train", {}).get("seed"),
+        "model_revision": snapshot_revision(base_model) or meta.get("model_revision"),
+        "environment": environment(),
     }
     report["json_parse_rate"] = round(n_parse_ok / len(records), 4) if records else 0.0
     report["n_errors"] = n_errors
     if latencies_ms:
-        ordered = sorted(latencies_ms)
-        report["latency_ms"] = {
-            "p50": round(statistics.median(ordered), 1),
-            "p95": round(ordered[min(len(ordered) - 1, int(0.95 * len(ordered)))], 1),
-            "mean": round(statistics.fmean(ordered), 1),
+        report["latency_ms"] = timing(latencies_ms)
+        report["e2e_latency_ms"] = timing(e2e_ms)
+    if counted := [n for n in n_image_tokens if n]:
+        report["image_tokens"] = {
+            "p50": statistics.median(counted), "min": min(counted), "max": max(counted),
         }
     generated = [n for n in n_new_tokens if n > 0]
     if generated:

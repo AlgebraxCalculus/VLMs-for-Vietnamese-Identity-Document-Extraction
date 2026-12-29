@@ -26,6 +26,7 @@ from src.models.vlm_registry import (
     snapshot_complete,
 )
 from src.utils.cccd_schema import CardSide, infer_side_from_filename
+from src.utils.run_info import gpu_info
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -71,22 +72,6 @@ def latency_stats(latencies_ms: Sequence[float]) -> Dict[str, float]:
         "mean": round(statistics.fmean(ordered), 1),
         "min": round(ordered[0], 1),
         "max": round(ordered[-1], 1),
-    }
-
-
-def gpu_info() -> Dict[str, object]:
-    """GPU name and VRAM, so a report says which machine produced it."""
-    try:
-        import torch
-    except ImportError:
-        return {"gpu": "n/a (chưa cài torch)"}
-    if not torch.cuda.is_available():
-        return {"gpu": "cpu", "torch": torch.__version__}
-    props = torch.cuda.get_device_properties(0)
-    return {
-        "gpu": props.name,
-        "vram_gb": round(props.total_memory / 2**30, 1),
-        "torch": torch.__version__,
     }
 
 

@@ -141,6 +141,57 @@ def label_suspects(by_model: Dict[str, List[Dict[str, dict]]], golds: Dict[str, 
     return out
 
 
+# What a person may answer after looking at the photo of a flagged field.
+VERDICTS: Dict[str, str] = {
+    "bia": "Model bịa giá trị",
+    "doc_sai": "Model đọc sai chữ có trên thẻ",
+    "nhan_sai": "Nhãn sai, model đúng",
+    "ca_hai_sai": "Nhãn và model đều sai",
+    "khong_doc_duoc": "Ảnh không đọc được",
+}
+
+
+def fields_to_review(by_model: Dict[str, List[Dict[str, dict]]], golds: Dict[str, dict]) -> List[Dict[str, str]]:
+    """Answers a person must check against the photo: values the rules call invented, and
+    labels every model contradicts. One row per different answer. Holds field values."""
+    suspects = {(row["image"], row["field"]) for row in label_suspects(by_model, golds)}
+    rows: Dict[Tuple[str, ...], Dict[str, str]] = {}
+    for model, seeds in by_model.items():
+        for preds in seeds:
+            for stem, gold in golds.items():
+                for key in gold:
+                    if key == SIDE_FIELD or not (kind := classify(preds[stem], gold, key)):
+                        continue
+                    if kind not in ("invented", "unrelated") and (stem, key) not in suspects:
+                        continue
+                    answer = normalize_text((preds[stem] or {}).get(key))
+                    rows.setdefault((stem, key, model, answer), {
+                        "image": stem, "field": key, "model": model, "kind": kind,
+                        "label": normalize_text(gold[key]), "answer": answer, "verdict": "",
+                    })
+    return [rows[k] for k in sorted(rows)]
+
+
+def keep_verdicts(rows: List[Dict[str, str]], old: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """Carry over what a person already decided. A decided row stays even when it is no longer
+    flagged: correcting a wrong label must not erase the finding that it was wrong."""
+    key = lambda r: (r["image"], r["field"], r["model"], r["answer"])
+    decided = {key(r): r for r in old if r["verdict"]}
+    fresh = [decided.pop(key(r), r) for r in rows]
+    return sorted([*fresh, *decided.values()], key=key)
+
+
+def verdicts_to_markdown(rows: List[Dict[str, str]]) -> List[str]:
+    if not rows:
+        return ["Không có trường nào cần người mở ảnh.", ""]
+    models = sorted({r["model"] for r in rows})
+    count = Counter((r["model"], r["verdict"] if r["verdict"] in VERDICTS else "") for r in rows)
+    lines = ["| Kết luận của người xem ảnh | " + " | ".join(models) + " |", "|" + "---|" * (len(models) + 1)]
+    for code, title in {**VERDICTS, "": "Chưa xem"}.items():
+        lines.append(f"| {title} | " + " | ".join(str(count[m, code] or "-") for m in models) + " |")
+    return [*lines, "", "> Đếm theo đáp án khác nhau, gộp các seed: hai seed cùng trả lời một giá trị thì tính một.", ""]
+
+
 def mean_errors(by_seed: Sequence[Dict[str, dict]], golds: Dict[str, dict]) -> Dict[str, Dict[str, float]]:
     """{field: {kind: errors in one run}}, averaged over the seeds of one model."""
     total: Dict[str, Counter] = {}

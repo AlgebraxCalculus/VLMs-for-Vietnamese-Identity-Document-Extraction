@@ -27,6 +27,7 @@ from src.models.vlm_registry import (
     resolve,
 )
 from src.utils.cccd_schema import SYSTEM_PROMPT
+from src.utils.run_info import environment, snapshot_revision
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -333,6 +334,8 @@ def save_run_meta(out_dir: Path, args: argparse.Namespace, spec: VLMSpec, model)
     """Write `vlm_meta.json` next to the adapter; evaluate.py and app/main.py read it."""
     meta = {
         "model_id": args.model_name,
+        "model_revision": snapshot_revision(args.model_name),
+        "environment": environment(),
         "model_key": spec.key,
         "family": spec.family,
         "max_length": args.max_length,

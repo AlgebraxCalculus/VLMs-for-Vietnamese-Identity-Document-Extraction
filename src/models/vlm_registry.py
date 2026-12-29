@@ -87,6 +87,22 @@ REGISTRY: Dict[str, VLMSpec] = {
         min_transformers="4.49.0",
         notes="Anchor — model đang fine-tune. Native dynamic resolution ViT + M-RoPE, early fusion.",
     ),
+    "qwen7b": VLMSpec(
+        key="qwen7b",
+        model_id="Qwen/Qwen2.5-VL-7B-Instruct",
+        family="qwen2_5_vl",
+        params_b=8.3,
+        weights_gb=16.6,
+        processor_kwargs={"min_pixels": 256 * 28 * 28, "max_pixels": 1280 * 28 * 28},
+        vision_prefixes=("visual",),
+        max_length=2048,
+        image_tokens_in_text=True,
+        min_transformers="4.49.0",
+        notes=(
+            "Điểm tham chiếu cùng họ với `qwen`, chỉ khác kích thước. Chính model này tạo "
+            "nhãn nháp, nên điểm của nó có thể được lợi: phải nêu rõ khi báo cáo."
+        ),
+    ),
     "internvl": VLMSpec(
         key="internvl",
         model_id="OpenGVLab/InternVL3_5-2B-HF",
@@ -129,6 +145,7 @@ REGISTRY: Dict[str, VLMSpec] = {
 _MATCH_RULES: Tuple[Tuple[str, Tuple[str, ...]], ...] = (
     ("internvl", (r"internvl",)),
     ("llama_vision", (r"llama.*vision", r"mllama")),
+    ("qwen7b", (r"qwen2\.5-vl-7b", r"qwen7b")),
     ("qwen", (r"qwen.*vl",)),
 )
 
@@ -411,6 +428,20 @@ def probe_image_tokens(processor, spec: VLMSpec, image, prompt_text: str) -> Dic
         "max_length": spec.max_length,
         "headroom": spec.max_length - seq_len,
     }
+
+
+def count_image_tokens(inputs, config) -> int:
+    """Visual tokens the language model sees for one image, counted on the real input."""
+    tiles = inputs.get("aspect_ratio_mask")
+    if tiles is not None:
+        # Mllama keeps them out of the text: every used tile gives its patches plus one
+        # class token to the cross-attention layers.
+        vision = config.vision_config
+        return int(tiles.sum()) * ((vision.image_size // vision.patch_size) ** 2 + 1)
+    token = getattr(config, "image_token_id", None)
+    if token is None:
+        token = config.image_token_index
+    return int((inputs["input_ids"] == token).sum())
 
 
 def _main() -> None:

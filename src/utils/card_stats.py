@@ -35,6 +35,24 @@ def card_scores(
     return correct, total
 
 
+def whole_side_scores(
+    preds: Dict[str, dict],
+    golds: Dict[str, dict],
+    card_of: Dict[str, str],
+    drop_fields: Sequence[str] = (),
+) -> Tuple[np.ndarray, np.ndarray]:
+    """(photos with every field right, photos) per card, cards in sorted order."""
+    cards = sorted({card_of[stem] for stem in golds})
+    index = {card: i for i, card in enumerate(cards)}
+    correct, total = np.zeros(len(cards)), np.zeros(len(cards))
+    for stem, gold in golds.items():
+        i = index[card_of[stem]]
+        fields = evaluate_pair(preds[stem], gold)
+        correct[i] += all(scores[0] for key, scores in fields.items() if key not in drop_fields)
+        total[i] += 1
+    return correct, total
+
+
 def seed_spread(values: Sequence[float]) -> float | None:
     """Sample standard deviation, or None when a single seed cannot show any spread."""
     return statistics.stdev(values) if len(values) > 1 else None

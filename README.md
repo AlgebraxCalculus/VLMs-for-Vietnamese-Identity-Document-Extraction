@@ -20,6 +20,8 @@ card photos
   → prepare_dataset write the splits, augment train only
   → train.py        QLoRA fine-tuning (one adapter per card side)
   → evaluate.py     Field Accuracy / CER / micro-F1 on the test split
+  → eval_ocr_llm    baseline: the same OCR text, fields filled by a text-only LLM
+  → card_generation barcode, chip or 2024 card, read from the printed titles
   → compare_seeds   merge the seeds, intervals and tests by card
   → app/main.py     FastAPI endpoint returning the JSON
 ```
@@ -39,22 +41,26 @@ card photos
   adapter per request.
 
 Supported models: `qwen` (Qwen2.5-VL-3B), `internvl` (InternVL3.5-2B), `llama_vision`
-(Llama-3.2-11B-Vision).
+(Llama-3.2-11B-Vision). `qwen7b` (Qwen2.5-VL-7B) is an optional reference; it also wrote the
+draft labels, so its scores are biased in its favour.
 
 ## Project Structure
 
 ```text
 ├── src/
-│   ├── data_pipeline/   # auto_label, label_tool, card_split, prepare_dataset
+│   ├── data_pipeline/   # auto_label, label_tool, card_split, prepare_dataset,
+│   │                    # card_generation, label_report
 │   ├── models/          # vlm_registry, lora_setup
 │   ├── baselines/       # ocr_engines, field_parser, ocr_registry
-│   └── utils/           # cccd_schema, metrics, card_stats, console
-├── scripts/             # train, evaluate, eval_baseline, rescore,
-│                        # compare_seeds, compare_models, benchmark,
-│                        # cloud_sync, kaggle_train
+│   └── utils/           # cccd_schema, metrics, card_stats, error_analysis,
+│                        # run_info, console
+├── scripts/             # train, evaluate, eval_baseline, eval_ocr_llm, rescore,
+│                        # compare_seeds, compare_splits, compare_models,
+│                        # error_report, benchmark, cloud_sync, kaggle_train
 ├── app/main.py          # FastAPI service
 ├── tests/               # unit tests (CPU)
-├── notebooks/           # 01 labeling → 06 OCR baseline (Colab), 07 sync, 08 Kaggle
+├── notebooks/           # 01 labeling → 06 OCR baseline, 09 OCR + LLM (Colab),
+│                        # 07 sync, 08 Kaggle
 ├── result_front/        # evaluation reports
 ├── result_back/
 ├── requirements.txt
@@ -223,16 +229,58 @@ python scripts/eval_baseline.py \
     --image_root data/Front --engine paddle_vietocr \
     --report_path result_card/baseline/front/eval_paddle_vietocr_front.json
 
+# Stronger baseline: a text-only LLM fills the fields from the OCR text saved above.
+# Zero-shot, in the environment of the VLMs (no PaddleOCR needed)
+python scripts/eval_ocr_llm.py \
+    --test_jsonl data/dataset_card/Front/test.jsonl \
+    --ocr_cache result_card/baseline/front/eval_paddle_vietocr_front_ocr.jsonl
+
 # Merge all seeds: mean, spread between seeds, card-level intervals and paired tests
 python scripts/compare_seeds.py --side front --result_root result_card \
     --test_jsonl data/dataset_card/Front/test.jsonl --manifest data/split/card_split.json \
     --out_dir result_card/summary/front
 ```
 
-`compare_seeds.py` leaves out, and names, any run made on another set of images. It also
-reports accuracy with diacritics ignored, back-side accuracy without the constant `noi_cap`,
-the kind of every wrong field (`src/utils/error_analysis.py`), and the labels that every
-fine-tuned model contradicts with the same answer. The same tables for the image-level split:
+`compare_seeds.py` leaves out, and names, any run made on another set of images. Accuracy,
+intervals and tests are computed without `mat_the`. It also reports the share of photos with
+every field right, accuracy with diacritics ignored, back-side accuracy without the constant
+`noi_cap`, the kind of every wrong field (`src/utils/error_analysis.py`), the labels that every
+fine-tuned model contradicts with the same answer, and GPU, latency, VRAM, image tokens and
+model revision of each run. Two options:
+
+- `--margin 3` adds a non-inferiority verdict for each pair, in points of accuracy. Fix the
+  margin before the results are known.
+- `--generations data/split/card_generation.json` adds accuracy per card generation.
+
+`review_<side>.csv` beside the tables lists the photos a person should open. It holds field
+values and is git-ignored. Notebook 05 section 4 shows them one by one and saves the verdicts.
+
+The card generation is read from OCR text. `ocr` reads one photo of every card that has no OCR
+text yet and can be interrupted; `make` lists the cards it could not decide, for a person:
+
+```bash
+python -m src.data_pipeline.card_generation ocr --manifest data/split/card_split.json \
+    --side front --image_root data/Front --engine paddle_vietocr \
+    --have result_card/baseline/front/eval_paddle_vietocr_front_ocr.jsonl \
+    --out result_card/generation/front_ocr.jsonl
+python -m src.data_pipeline.card_generation make --manifest data/split/card_split.json \
+    --ocr result_card/generation/front_ocr.jsonl \
+          result_card/baseline/front/eval_paddle_vietocr_front_ocr.jsonl \
+    --out data/split/card_generation.json
+```
+
+The old image-level split against the card-level one, with photos of cards seen in training
+scored apart:
+
+```bash
+python scripts/compare_splits.py --side front \
+    --old_result_dir result/front --old_dataset_dir data/dataset/Front \
+    --manifest data/split/card_split.json \
+    --new result_card/summary/front/comparison_front.json \
+    --out result_card/summary/front/splits_front.md
+```
+
+The error tables for the image-level split:
 
 ```bash
 python scripts/error_report.py --result_dir result_back --side back --real_only
@@ -279,15 +327,18 @@ curl -X POST "http://localhost:8000/extract-cccd/?side=auto" \
 ```bash
 python -m src.baselines.field_parser    # parser smoke test, exits non-zero on failure
 python -m src.utils.metrics             # metric sanity check
-python -m unittest discover -s tests -t .   # card split, label tool, training resume, seed comparison, error kinds, sync
+python -m unittest discover -s tests -t .   # card split, label tool, training resume, seed comparison, error kinds, generation, OCR + LLM, sync
 ```
 
 ## Notes
 
-- The Colab notebooks in `notebooks/` are the intended workflow and run in order 01 → 06.
-  Run notebook 06 in a separate session because of the PaddleOCR dependency conflict.
+- The Colab notebooks in `notebooks/` are the intended workflow and run in the order 01, 02,
+  03, 06, 09, 05; 04 is the demo and the benchmark. Run notebook 06 in a separate session
+  because of the PaddleOCR dependency conflict.
+- Notebooks 01 to 06 and 09 find the project folder on Drive by themselves, for its owner and
+  for people it is shared with. A comment in the first code cell shows how to set it by hand.
 - VietOCR downloads its config and weights from `vocr.vn`, whose TLS certificate has
   expired. Cache the files locally and set `VIETOCR_CACHE_DIR`; notebook 06 does this.
 - Card images, model weights and adapters are not in the repository.
-- Per-record evaluation output (`*_preds.jsonl`, `*_ocr.jsonl`) contains real CCCD field
+- Per-record evaluation output (`*_preds.jsonl`, `*_ocr.jsonl`, `review_*.csv`) contains real CCCD field
   values and is git-ignored. Notebook 05 needs it, so regenerate it locally.
