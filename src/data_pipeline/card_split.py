@@ -201,9 +201,11 @@ def assign_splits(
     side_of: Dict[str, str],
     ratios: Tuple[float, float, float],
     seed: int,
+    back_ratios: Optional[Tuple[float, float, float]] = None,
 ) -> List[str]:
     """One split per group. Ratios count images, and hold within front-only, back-only
-    and two-sided cards separately so that each side gets its share of the test set."""
+    and two-sided cards separately so that each side gets its share of the test set.
+    `back_ratios` replaces `ratios` for back-only cards."""
     strata: Dict[Tuple[str, ...], List[int]] = defaultdict(list)
     for i, group in enumerate(groups):
         strata[tuple(sorted({side_of[s] for s in group}))].append(i)
@@ -214,7 +216,8 @@ def assign_splits(
         order = strata[stratum]
         rng.shuffle(order)
         total = sum(len(groups[i]) for i in order)
-        quota = {"test": total * ratios[2], "val": total * ratios[1]}
+        share = back_ratios if back_ratios and stratum == ("back",) else ratios
+        quota = {"test": total * share[2], "val": total * share[1]}
         filled = Counter()
         for i in order:
             for split in ("test", "val"):
@@ -234,10 +237,12 @@ def build_manifest(
     seed: int,
     overrides: Optional[Dict[str, str]] = None,
     drop_unresolved: bool = False,
+    back_ratios: Optional[Tuple[float, float, float]] = None,
 ) -> dict:
     """Split both sides together. Raises SplitError when a real card is unidentified."""
-    if len(ratios) != 3 or min(ratios) < 0 or abs(sum(ratios) - 1.0) > 1e-6:
-        raise SplitError("Tỷ lệ split phải gồm 3 số không âm và cộng = 1.0")
+    for share in (ratios, back_ratios or ratios):
+        if len(share) != 3 or min(share) < 0 or abs(sum(share) - 1.0) > 1e-6:
+            raise SplitError("Tỷ lệ split phải gồm 3 số không âm và cộng = 1.0")
 
     numbers = dict(back_numbers)
     for stem, number in (overrides or {}).items():
@@ -274,7 +279,7 @@ def build_manifest(
         raise UnresolvedCards(sorted(unresolved))
 
     groups = group_by_card(keys_by_stem)
-    splits = assign_splits(groups, side_of, ratios, seed)
+    splits = assign_splits(groups, side_of, ratios, seed, back_ratios)
 
     images: Dict[str, dict] = {}
     # Running numbers, not hashes: a hashed 12-digit number can be brute-forced.
@@ -286,6 +291,7 @@ def build_manifest(
 
     return {
         "ratios": list(ratios),
+        "back_ratios": list(back_ratios or ratios),
         "seed": seed,
         "summary": summarize(images, side_of),
         "dropped": sorted(unresolved),
@@ -414,6 +420,10 @@ def _reviewed(path: Path) -> List[dict]:
     )
 
 
+def _ratios(text: str) -> Tuple[float, ...]:
+    return tuple(float(x) for x in text.split(","))
+
+
 def cmd_make(args: argparse.Namespace) -> int:
     out = Path(args.out)
     if out.exists() and not args.overwrite:
@@ -466,8 +476,8 @@ def cmd_make(args: argparse.Namespace) -> int:
             by_name, card_numbers_from_ocr(Path(p) for p in args.back_ocr))
         manifest = build_manifest(
             front, back, numbers, synthetic,
-            tuple(float(x) for x in args.ratios.split(",")), args.seed,
-            overrides, args.drop_unresolved,
+            _ratios(args.ratios), args.seed, overrides, args.drop_unresolved,
+            _ratios(args.back_ratios) if args.back_ratios else None,
         )
     except UnresolvedCards as exc:
         todo = out.with_name("unresolved_cards.json")
@@ -539,7 +549,10 @@ def parse_args() -> argparse.Namespace:
                       help="Thư mục ảnh mặt trước, để xác nhận ảnh mẫu 2024 là ảnh dựng")
     make.add_argument("--provenance", required=True, help="provenance_back.json (notebook 05)")
     make.add_argument("--out", required=True)
-    make.add_argument("--ratios", default="0.7,0.1,0.2")
+    make.add_argument("--ratios", default="0.7,0.1,0.2",
+                      help="Tỷ lệ train,val,test tính trên ảnh chụp thẻ thật")
+    make.add_argument("--back_ratios", default=None,
+                      help="Tỷ lệ riêng cho ảnh thật mặt sau, mặc định như --ratios")
     make.add_argument("--seed", type=int, default=42,
                       help="Seed của cách chia; giữ cố định khi đổi seed huấn luyện")
     make.add_argument("--id_overrides", default=None, help="JSON {tên ảnh: số thẻ} nhập tay")

@@ -185,6 +185,15 @@ def main() -> None:
         split = split_by_manifest(records, load_manifest(Path(args.split_manifest)))
         for name, recs in split.items():
             logger.info("[%s] %d ảnh (chia theo thẻ)", name, len(recs))
+        # The draft stores absolute paths of the account that labelled it. Names only here:
+        # every later step looks them up in its own image folder, whoever runs it.
+        split = {name: [{**r, "image": r["image"].replace("\\", "/").rsplit("/", 1)[-1]} for r in recs]
+                 for name, recs in split.items()}
+        missing = [r["image"] for r in split["train"] if not (image_root / r["image"]).is_file()]
+        if missing:
+            logger.error("Không thấy %d/%d ảnh train trong %s (vd %s). --image_root phải là thư "
+                         "mục ảnh của mặt thẻ này", len(missing), len(split["train"]), image_root, missing[0])
+            raise SystemExit(1)
     else:
         logger.warning("⚠ Chia theo ẢNH: ảnh của cùng một thẻ có thể nằm ở cả train và test")
         split = split_groups(records, ratios, args.seed)

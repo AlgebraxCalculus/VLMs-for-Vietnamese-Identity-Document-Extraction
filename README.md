@@ -16,7 +16,7 @@ baselines (PaddleOCR, VietOCR) scored under identical conditions.
 card photos
   → auto_label      draft labels from Qwen2.5-VL-7B
   → label_tool      human review in a Gradio UI  → ground truth
-  → card_split      70/10/20 split by physical card, synthetic images in train only
+  → card_split      split by physical card, synthetic images in train only
   → prepare_dataset write the splits, augment train only
   → train.py        QLoRA fine-tuning (one adapter per card side)
   → evaluate.py     Field Accuracy / CER / micro-F1 on the test split
@@ -174,15 +174,19 @@ python -m src.data_pipeline.card_split make \
     --front_dir data/Front --back_names_dir data/Back_new \
     --back_ocr result_back/eval_paddleocr_back_ocr.jsonl result_back/eval_paddle_vietocr_back_ocr.jsonl \
     --provenance result_back/provenance_back.json \
+    --ratios 0.7,0.1,0.2 --back_ratios 0.5,0.1,0.4 \
     --out data/split/card_split.json
 
 python -m src.data_pipeline.prepare_dataset \
     --input data/draft/Front_draft.jsonl --split_manifest data/split/card_split.json \
-    --out_dir data/dataset_card/Front --aug_dir data/aug_card/Front
+    --image_root data/Front --out_dir data/dataset_card/Front --aug_dir data/aug_card/Front
 
 python -m src.data_pipeline.card_split audit --strict \
     --manifest data/split/card_split.json --dataset_dir data/dataset_card/Front
 ```
+
+Ratios count real photographs. The back keeps more of them for the test set, because its
+synthetic images, which only go to train, already make up most of the training data.
 
 Without `--split_manifest`, `prepare_dataset` falls back to the image-level 80/10/10 split of
 the first experiments. The reports in `result_front/` and `result_back/` come from that split.

@@ -4,10 +4,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from PIL import Image, ImageDraw
 
 from src.data_pipeline import card_split as cs
+from src.data_pipeline import prepare_dataset
 
 
 def front(i, number, name="Nguyễn Văn A", born="01/02/1990", **extra):
@@ -156,6 +158,59 @@ class Records(unittest.TestCase):
                 paths[f"cccd_front_{i}"] = Path(tmp) / f"{i}.png"
                 img.save(paths[f"cccd_front_{i}"])
             self.assertEqual(cs.template_outliers(paths), ["cccd_front_3"])
+
+
+class BackRatios(unittest.TestCase):
+    def test_only_back_cards_follow_them(self):
+        front_recs = [front(i, number(i), name=f"Người {i}") for i in range(200)]
+        back_recs = [back(i) for i in range(1000, 1200)]
+        numbers = {f"cccd_back_{i}": number(i) for i in range(1000, 1200)}
+        made = [cs.build_manifest(front_recs, back_recs, numbers, set(), (0.7, 0.1, 0.2), 42, back_ratios=r)
+                for r in (None, (0.5, 0.1, 0.4))]
+        count = lambda m, side: [m["summary"][side][s]["real_images"] for s in cs.SPLITS]
+        self.assertEqual([count(m, "front") for m in made], [[140, 20, 40]] * 2)
+        self.assertEqual([count(m, "back") for m in made], [[140, 20, 40], [100, 20, 80]])
+        self.assertEqual(made[1]["back_ratios"], [0.5, 0.1, 0.4])
+        with self.assertRaises(cs.SplitError):
+            cs.build_manifest(front_recs, back_recs, numbers, set(), (0.7, 0.1, 0.2), 42,
+                              back_ratios=(0.5, 0.1, 0.5))
+
+
+class PrepareFromAnotherAccount(unittest.TestCase):
+    """The draft names images by the absolute path of the account that labelled them."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        recs = [record(f"/content/drive/MyDrive/cccd_project/Data/Front/cccd_front_{i}.png",
+                       {"so_cccd": number(i)}) for i in range(1, 4)]
+        (self.root / "draft.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs), encoding="utf-8")
+        (self.root / "split.json").write_text(json.dumps({"images": {
+            f"cccd_front_{i}": {"split": s, "card": f"card_{i}", "origin": "real"}
+            for i, s in enumerate(cs.SPLITS, 1)}}))
+        (self.root / "Front").mkdir()
+        for i in range(1, 4):
+            Image.new("RGB", (8, 8)).save(self.root / "Front" / f"cccd_front_{i}.png")
+
+    def prepare(self, image_root):
+        argv = ["prepare_dataset", "--input", str(self.root / "draft.jsonl"),
+                "--out_dir", str(self.root / "out"), "--aug_dir", str(self.root / "aug"),
+                "--split_manifest", str(self.root / "split.json"), "--image_root", str(image_root)]
+        with mock.patch("sys.argv", argv):
+            prepare_dataset.main()
+
+    def test_images_are_found_by_name(self):
+        self.prepare(self.root / "Front")
+        read = lambda s: [r["image"] for r in cs.load_jsonl(self.root / "out" / f"{s}.jsonl")]
+        self.assertEqual(read("test"), ["cccd_front_3.png"])
+        self.assertEqual([Path(p).name for p in read("train")],
+                         ["cccd_front_1.png", "cccd_front_1_aug0.png", "cccd_front_1_aug1.png"])
+
+    def test_a_wrong_folder_stops_instead_of_dropping_the_augmentation(self):
+        with self.assertRaises(SystemExit):
+            self.prepare(self.root)
+        self.assertFalse((self.root / "out" / "train.jsonl").exists())
 
 
 if __name__ == "__main__":
