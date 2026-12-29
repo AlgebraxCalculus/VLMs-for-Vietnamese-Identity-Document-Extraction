@@ -131,10 +131,37 @@ python -m src.data_pipeline.label_tool \
 python -m src.data_pipeline.card_split labels \
     --front data/draft/Front_draft.jsonl --out data/label_issues.json
 
-# Second pass over just those images, card by card
-python -m src.data_pipeline.label_tool --suspect_only \
+# Second look at just those images, card by card
+python -m src.data_pipeline.label_tool --mode suspect \
     --jsonl data/draft/Front_draft.jsonl --front_dir data/Front
+
+# Second look at the real back photos and a random sample of 100 synthetic ones
+python -m src.data_pipeline.label_tool --mode back \
+    --jsonl data/draft/Back_draft.jsonl --back_dir data/Back \
+    --provenance result_back/provenance_back.json
 ```
+
+The test set is labelled twice. After the split (section 2), once per side:
+
+```bash
+# Second annotator: empty fields, saved to Front_second.jsonl, the draft is not touched
+python -m src.data_pipeline.label_tool --mode second \
+    --jsonl data/draft/Front_draft.jsonl --front_dir data/Front \
+    --split_manifest data/split/card_split.json
+
+# Both annotators together: only the images they read differently
+python -m src.data_pipeline.label_tool --mode settle \
+    --jsonl data/draft/Front_draft.jsonl --front_dir data/Front \
+    --split_manifest data/split/card_split.json
+
+# Share of corrected labels, agreement per field, how disagreements were settled
+python -m src.data_pipeline.label_report \
+    --draft data/draft/Front_draft.jsonl --split_manifest data/split/card_split.json
+```
+
+Run `prepare_dataset` again after settling, with the same split manifest. The report warns when
+a corrected card number puts one card in two splits. Keep the `.bak_recheck` and `.bak_settle`
+files: the report compares against them.
 
 ### 2. Split by card
 

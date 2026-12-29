@@ -1,4 +1,13 @@
-"""Gradio UI for reviewing and fixing the draft labels produced by `auto_label.py`."""
+"""Gradio UI for reviewing and fixing the draft labels produced by `auto_label.py`.
+
+`mode` picks the images to open:
+
+    all      every image of the file
+    suspect  front images whose labels look wrong, card by card
+    back     every real back photo, then a random sample of the synthetic ones
+    second   the test set with empty fields, for a second annotator, saved to its own file
+    settle   test images the two annotators read differently, with both readings shown
+"""
 
 from __future__ import annotations
 
@@ -6,6 +15,7 @@ import argparse
 import html
 import json
 import os
+import random
 import re
 import shutil
 import tempfile
@@ -15,12 +25,27 @@ from typing import Dict, List, Optional, Tuple
 
 import gradio as gr
 
-from src.data_pipeline.card_split import image_stem, label_issues, suspect_cards
+from src.data_pipeline.card_split import (
+    image_stem,
+    label_issues,
+    load_jsonl,
+    load_manifest,
+    suspect_cards,
+)
+from src.data_pipeline.label_report import (
+    FIELD_ALIASES,
+    RECHECK_BACKUP,
+    SETTLE_BACKUP,
+    backup_path,
+    field_values,
+    second_path,
+)
 from src.utils.cccd_schema import (
     BACK_FIELDS,
     FRONT_FIELDS,
     SIDE_FIELD,
     CardSide,
+    fields_for_side,
     infer_side_from_filename,
 )
 from src.utils.metrics import normalize_text
@@ -28,8 +53,24 @@ from src.utils.metrics import normalize_text
 # One fixed set of textboxes is rendered for both sides.
 ALL_FIELDS: List[str] = FRONT_FIELDS + BACK_FIELDS + [SIDE_FIELD]
 
-# Backward compatibility: old drafts stored "ngay_het_han".
-FIELD_ALIASES: Dict[str, str] = {"co_gia_tri_den": "ngay_het_han"}
+# mode → (key in `_meta` holding its progress, suffix of the copy made before the first save)
+PASSES: Dict[str, Tuple[str, str]] = {
+    "suspect": ("recheck", RECHECK_BACKUP),
+    "back": ("recheck", RECHECK_BACKUP),
+    "settle": ("settle", SETTLE_BACKUP),
+}
+MODES: Tuple[str, ...] = ("all", "suspect", "back", "second", "settle")
+# Copy made by notebook 01 before one `noi_cap` string was written into every back label.
+NOI_CAP_BACKUP = ".bak_noicap"
+
+RULES = """
+- Ghi đúng chữ in trên thẻ, kể cả dấu. Không sửa theo chính tả hay tên địa danh hiện nay.
+- Một trường in trên nhiều dòng: nối các dòng bằng `, `. Dòng kết thúc bằng `-` thì bỏ dấu đó và nối liền.
+- Ngày ghi dạng DD/MM/YYYY. Thẻ in "Không thời hạn" thì ghi đúng như vậy.
+- Số CCCD in thiếu chữ số thì ghi đúng như in, không tự thêm.
+- Thẻ không in mục đó thì để trống. Thẻ in câu "Không có đặc điểm nhận dạng" thì ghi đúng câu đó.
+- Không đọc được thì để trống và ghi lý do vào ô Ghi chú, không đoán.
+"""
 
 THUMB_MAX_PX: int = 1600
 
@@ -48,9 +89,9 @@ ISSUE_TEXT: Dict[str, str] = {
 class LabelStore:
     """Holds every record in memory and rewrites the whole JSONL on save.
 
-    Every `idx` is a position in `order`. With `suspect_only`, `order` holds just the front
-    images whose labels look wrong, card by card. The progress of that second pass is kept
-    in `_meta.recheck`, because all these images are already marked `reviewed`.
+    Every `idx` is a position in `order`, the records opened by `mode`. The images of the
+    `suspect`, `back` and `settle` passes are already marked `reviewed`, so each of these
+    keeps its own progress in `_meta`.
     """
 
     def __init__(
@@ -59,27 +100,128 @@ class LabelStore:
         image_root: Path,
         front_dir: Optional[Path] = None,
         back_dir: Optional[Path] = None,
-        suspect_only: bool = False,
+        mode: str = "all",
+        provenance: Optional[Path] = None,
+        split_manifest: Optional[Path] = None,
+        synth_sample: int = 100,
     ) -> None:
+        if mode not in MODES:
+            raise ValueError(f"mode phải là một trong {', '.join(MODES)}")
         self.jsonl_path = jsonl_path
         self.image_root = image_root
         self.front_dir = front_dir
         self.back_dir = back_dir
-        self.records: List[dict] = self._load()
-        self.suspect_only = suspect_only
+        self.mode = mode
+        self.records: List[dict] = self._load(jsonl_path)
         self.order: List[int] = list(range(len(self.records)))
         # Suspect mode only: position → (card number, records of every photo of that card).
         self._card: List[Tuple[int, List[dict]]] = []
-        if suspect_only:
+        # Settle mode only: {stem: values} of each annotator.
+        self._readings: Tuple[Dict[str, dict], Dict[str, dict]] = ({}, {})
+        self._old_noi_cap: Dict[str, str] = {}
+        if mode == "suspect":
             self._queue_suspects()
+        elif mode == "back":
+            self._queue_back(provenance, synth_sample)
+        elif mode == "second":
+            self._start_second(split_manifest)
+        elif mode == "settle":
+            self._queue_disagreements(split_manifest)
+        # The file may hold an image twice; both lines must keep the same label.
+        self._same_image: Dict[str, List[dict]] = {}
+        for rec in self.records:
+            self._same_image.setdefault(image_stem(rec["image"]), []).append(rec)
         self._thumb_cache: Dict[str, str] = {}
         self._thumb_dir = Path(tempfile.mkdtemp(prefix="cccd_label_thumbs_"))
 
+    def side(self) -> CardSide:
+        """The side all records share, else UNKNOWN."""
+        sides = {infer_side_from_filename(image_stem(r["image"])) for r in self.records}
+        return sides.pop() if len(sides) == 1 else CardSide.UNKNOWN
+
+    def _rows(self) -> Dict[str, int]:
+        return {image_stem(r["image"]): i for i, r in enumerate(self.records)}
+
+    def _queue_back(self, provenance: Optional[Path], synth_sample: int) -> None:
+        if self.side() != CardSide.BACK:
+            raise ValueError("Chế độ này chỉ dùng cho file nhãn mặt sau")
+        if provenance is None or not Path(provenance).exists():
+            raise ValueError("Cần provenance_back.json để biết ảnh nào là ảnh chụp thẻ thật")
+        origin = json.loads(Path(provenance).read_text(encoding="utf-8"))["nhan"]
+        row = self._rows()
+        unknown = [s for s in row if s not in origin]
+        if unknown:
+            raise ValueError(f"{len(unknown)} ảnh không có trong {Path(provenance).name}")
+        stems = sorted(row, key=_natural)
+        real = [s for s in stems if origin[s] == "real"]
+        synth = [s for s in stems if origin[s] != "real"]
+        # Same sample every time it is opened, and it says how wrong the rest is likely to be.
+        synth = sorted(random.Random(42).sample(synth, min(synth_sample, len(synth))), key=_natural)
+        for stem in real + synth:
+            meta = self.records[row[stem]].setdefault("_meta", {})
+            meta.setdefault("recheck", {"origin": "real" if origin[stem] == "real" else "synth",
+                                        "done": False})
+        self.order = [row[s] for s in real + synth]
+        old = backup_path(self.jsonl_path, NOI_CAP_BACKUP)
+        if old.exists():
+            self._old_noi_cap = {image_stem(r["image"]): _to_str(_labels(r).get("noi_cap"))
+                                 for r in load_jsonl(old)}
+
+    def _test_stems(self, split_manifest: Optional[Path]) -> List[str]:
+        if split_manifest is None or not Path(split_manifest).exists():
+            raise ValueError("Cần card_split.json: chia tập theo thẻ (notebook 02, mục 4) trước")
+        images = load_manifest(Path(split_manifest))["images"]
+        stems = [s for s in self._rows() if images.get(s, {}).get("split") == "test"]
+        if not stems:
+            raise ValueError("Không có ảnh test nào của mặt thẻ này trong card_split.json")
+        return sorted(stems, key=_natural)
+
+    def _start_second(self, split_manifest: Optional[Path]) -> None:
+        """Swap the draft for the second annotator's own file; no draft label is kept."""
+        stems = self._test_stems(split_manifest)
+        images = {s: self.records[i]["image"] for s, i in self._rows().items()}
+        self.jsonl_path = second_path(self.jsonl_path)
+        self.records = self._load(self.jsonl_path) if self.jsonl_path.exists() else []
+        row = self._rows()
+        for stem in stems:
+            if stem not in row:
+                side = infer_side_from_filename(stem).value
+                row[stem] = len(self.records)
+                self.records.append({
+                    "image": images[stem],
+                    "conversations": [{"from": "human", "value": "<image>"},
+                                      {"from": "gpt", "value": json.dumps({SIDE_FIELD: side})}],
+                    "_meta": {"side": side, "reviewed": False},
+                })
+        # Shuffled, so that a photo is not read right after another one of the same card.
+        random.Random(42).shuffle(stems)
+        self.order = [row[s] for s in stems]
+
+    def _queue_disagreements(self, split_manifest: Optional[Path]) -> None:
+        path = second_path(self.jsonl_path)
+        if not path.exists():
+            raise ValueError(f"Chưa có {path.name}: người thứ hai chưa gán")
+        fields = [k for k in fields_for_side(self.side()) if k != SIDE_FIELD]
+        backup = backup_path(self.jsonl_path, SETTLE_BACKUP)
+        # Once settling has begun, the first annotator's labels are only in the backup.
+        first = load_jsonl(backup) if backup.exists() else self.records
+        second = [r for r in load_jsonl(path) if r.get("_meta", {}).get("reviewed")]
+        same = [{image_stem(r["image"]): field_values(r, fields) for r in recs}
+                for recs in (first, second)]
+        row = self._rows()
+        self.order = [row[s] for s in self._test_stems(split_manifest)
+                      if s in same[1] and same[0][s] != same[1][s]]
+        if not self.order:
+            raise ValueError("Không có ảnh nào hai người gán khác nhau")
+        self._readings = tuple({image_stem(r["image"]): {k: _value(r, k) for k in fields}
+                                for r in recs} for recs in (first, second))
+        for i in self.order:
+            self.records[i].setdefault("_meta", {}).setdefault("settle", {"done": False})
+
     def _queue_suspects(self) -> None:
-        if any(infer_side_from_filename(Path(r["image"]).name) != CardSide.FRONT
-               for r in self.records):
+        if self.side() != CardSide.FRONT:
             raise ValueError("Chế độ ảnh đáng nghi chỉ dùng cho file nhãn mặt trước")
-        row = {image_stem(r["image"]): i for i, r in enumerate(self.records)}
+        row = self._rows()
 
         # Queued images stay queued: correcting one photo of a card clears the conflict on
         # the others, which still have to be looked at in the next session.
@@ -157,23 +299,18 @@ class LabelStore:
         except Exception:
             return src
 
-    def _load(self) -> List[dict]:
-        records: List[dict] = []
-        with open(self.jsonl_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    records.append(json.loads(line))
+    @staticmethod
+    def _load(path: Path) -> List[dict]:
+        records = load_jsonl(path)
         if not records:
-            raise ValueError(f"File draft rỗng: {self.jsonl_path}")
+            raise ValueError(f"File nhãn rỗng: {path}")
         return records
 
     def save_all(self) -> None:
         """Rewrite the file in place; Drive's FUSE has no atomic rename and duplicates files."""
-        if self.suspect_only:
-            # The labels before the second pass: a safety copy, and the baseline from which
-            # the share of corrected labels can be counted.
-            backup = self.jsonl_path.with_name(self.jsonl_path.name + ".bak_recheck")
+        if self.mode in PASSES:
+            # The labels before this pass: a safety copy, and what label_report compares with.
+            backup = backup_path(self.jsonl_path, PASSES[self.mode][1])
             if not backup.exists():
                 shutil.copy2(self.jsonl_path, backup)
         payload = "".join(
@@ -192,14 +329,53 @@ class LabelStore:
 
     def needs_review(self, idx: int) -> bool:
         meta = self.record(idx).get("_meta", {})
-        if self.suspect_only:
-            return not meta["recheck"]["done"]
+        if self.mode in PASSES:
+            return not meta[PASSES[self.mode][0]]["done"]
         return not meta.get("reviewed", False)
 
     def explain(self, idx: int) -> str:
-        """HTML: what is wrong with the current label, and what the card's other photos say."""
-        if not self.suspect_only:
-            return ""
+        """HTML: why this image is open, and what is already known about it."""
+        if self.mode == "suspect":
+            return self._explain_suspect(idx)
+        if self.mode == "back":
+            return self._explain_back(self.record(idx))
+        if self.mode == "settle":
+            return self._explain_disagreement(self.record(idx))
+        if self.mode == "second":
+            return "<p>Đọc ảnh và gõ lại từng trường. Đừng hỏi hay xem nhãn của người thứ nhất.</p>"
+        return ""
+
+    def _explain_back(self, rec: dict) -> str:
+        labels = _labels(rec)
+        items = []
+        old = self._old_noi_cap.get(image_stem(rec["image"]))
+        if old is not None and normalize_text(old) != normalize_text(labels.get("noi_cap")):
+            items.append("<b>noi_cap</b> từng bị ghi đè hàng loạt. Trước đó nhãn là: "
+                         f"{html.escape(old) or '<i>(trống)</i>'}")
+        elif not rec["_meta"]["recheck"]["done"]:
+            items.append("<b>noi_cap</b> từng bị ghi đè hàng loạt, đọc lại trên ảnh")
+        if not normalize_text(labels.get("dac_diem_nhan_dang")):
+            items.append("<b>dac_diem_nhan_dang</b> đang trống: xem thẻ có in dòng này không")
+        elif normalize_text(labels["dac_diem_nhan_dang"]).startswith("không có"):
+            items.append("<b>dac_diem_nhan_dang</b>: chỉ giữ câu này nếu nó được in trên thẻ")
+        if not re.fullmatch(r"\d{2}/\d{2}/\d{4}", _to_str(labels.get("ngay_cap")).strip()):
+            items.append("<b>ngay_cap</b> không đúng dạng DD/MM/YYYY")
+        kind = "Ảnh chụp thẻ thật" if rec["_meta"]["recheck"]["origin"] == "real" else "Ảnh tổng hợp"
+        return f"<p><b>{kind}</b></p><ul>{''.join(f'<li>{i}</li>' for i in items)}</ul>"
+
+    def _explain_disagreement(self, rec: dict) -> str:
+        stem = image_stem(rec["image"])
+        first, second = (r[stem] for r in self._readings)
+        items = "".join(
+            f"<li><b>{html.escape(k)}</b><ul>"
+            f"<li>Người 1: {html.escape(first[k]) or '<i>(trống)</i>'}</li>"
+            f"<li>Người 2: {html.escape(second[k]) or '<i>(trống)</i>'}</li></ul></li>"
+            for k in first if normalize_text(first[k]) != normalize_text(second[k])
+        )
+        return ("<p><b>Hai người đọc khác nhau.</b> Các ô đang ghi nhãn của người 1, sửa lại theo "
+                f"ảnh rồi lưu.</p><ul>{items}</ul>")
+
+    def _explain_suspect(self, idx: int) -> str:
         rec, (_, card) = self.record(idx), self._card[idx]
         codes = label_issues(card).get(image_stem(rec["image"]), [])
         items = []
@@ -228,7 +404,7 @@ class LabelStore:
 
     def num_unresolved(self) -> int:
         """Queued images whose labels still look wrong."""
-        return len(label_issues(self.records)) if self.suspect_only else 0
+        return len(label_issues(self.records)) if self.mode == "suspect" else 0
 
     def next_needing(self, idx: int, step: int = 1) -> Optional[int]:
         """Next unreviewed record in direction `step`, wrapping around; None if all done."""
@@ -245,12 +421,7 @@ class LabelStore:
     def get_fields(self, idx: int) -> Tuple[str, Dict[str, str], str]:
         """Returns (image path, {field: value}, status line) for record `idx`."""
         rec = self.record(idx)
-        parsed = _labels(rec)
-
-        fields = {k: _to_str(parsed.get(k)) for k in ALL_FIELDS}
-        for new_key, old_key in FIELD_ALIASES.items():
-            if not fields.get(new_key) and parsed.get(old_key) is not None:
-                fields[new_key] = _to_str(parsed.get(old_key))
+        fields = {k: _value(rec, k) for k in ALL_FIELDS}
 
         img_abs = self._thumbnail(self._resolve_image(rec["image"]))
 
@@ -261,17 +432,24 @@ class LabelStore:
             f"{'✅ đã duyệt' if reviewed else '⚠️ chưa duyệt'} | "
             f"Tiến độ: {self.num_reviewed()}/{self.count()}"
         )
-        if self.suspect_only:
+        if self.mode in ("back", "settle"):
+            status = f"{Path(rec['image']).name} | {status}"
+        if self.mode == "suspect":
             n, card = self._card[idx]
             place = next(i for i, r in enumerate(card, 1) if r is rec)
             status = (f"Thẻ {n}/{self._card[-1][0]}, ảnh {place}/{len(card)} "
                       f"({Path(rec['image']).name}) | {status}")
         return img_abs, fields, status
 
-    def update_record(self, idx: int, edited: Dict[str, str]) -> None:
+    def note(self, idx: int) -> str:
+        return self.record(idx).get("_meta", {}).get("note", "")
+
+    def update_record(self, idx: int, edited: Dict[str, str], note: Optional[str] = None) -> None:
         """Overwrite record `idx` with the edited values and mark it reviewed."""
         rec = self.record(idx)
         side_val = (edited.get(SIDE_FIELD) or "").strip().lower()
+        if not side_val:   # without a side, the fields of the other side would be saved too
+            side_val = infer_side_from_filename(image_stem(rec["image"])).value
         if side_val == CardSide.FRONT.value:
             keep = FRONT_FIELDS + [SIDE_FIELD]
         elif side_val == CardSide.BACK.value:
@@ -284,11 +462,25 @@ class LabelStore:
             v = (edited.get(k) or "").strip()
             clean[k] = None if v.lower() in ("", "null", "none") else v
 
-        rec["conversations"][1]["value"] = json.dumps(clean, ensure_ascii=False)
-        rec.setdefault("_meta", {})["reviewed"] = True
-        rec["_meta"]["parse_ok"] = True
-        if self.suspect_only:
-            rec["_meta"]["recheck"]["done"] = True
+        note = self.note(idx) if note is None else note.strip()
+        if self.mode == "second" and not note and not any(
+                v for k, v in clean.items() if k != SIDE_FIELD):
+            raise ValueError("Chưa nhập trường nào. Ảnh không đọc được thì ghi lý do vào ô Ghi chú")
+
+        for same in self._same_image[image_stem(rec["image"])]:
+            same["conversations"][1]["value"] = json.dumps(clean, ensure_ascii=False)
+            meta = same.setdefault("_meta", {})
+            meta["reviewed"] = meta["parse_ok"] = True
+            meta.pop("note", None)
+            if note:
+                meta["note"] = note
+        if self.mode in PASSES:
+            rec["_meta"][PASSES[self.mode][0]]["done"] = True
+
+
+def _natural(stem: str) -> List[object]:
+    """Sort key that puts cccd_back_9 before cccd_back_10."""
+    return [int(p) if p.isdigit() else p for p in re.split(r"(\d+)", stem)]
 
 
 def _labels(rec: dict) -> dict:
@@ -298,27 +490,48 @@ def _labels(rec: dict) -> dict:
         return {}
 
 
+def _value(rec: dict, key: str) -> str:
+    labels = _labels(rec)
+    return _to_str(labels.get(key)) or _to_str(labels.get(FIELD_ALIASES.get(key, "")))
+
+
 def _to_str(value: object) -> str:
     if value is None:
         return ""
     return str(value)
 
 
+TITLES: Dict[str, str] = {
+    "all": "duyệt & sửa nhãn draft",
+    "suspect": "duyệt lại ảnh mặt trước đáng nghi",
+    "back": "duyệt lại nhãn mặt sau",
+    "second": "người thứ hai gán độc lập tập test",
+    "settle": "chốt các chỗ hai người gán khác nhau",
+}
+
+
 def build_ui(store: LabelStore) -> gr.Blocks:
+    shown = fields_for_side(store.side())
+    if store.mode == "second":
+        shown = [k for k in shown if k != SIDE_FIELD]
     with gr.Blocks(title="CCCD Label Reviewer") as demo:
-        gr.Markdown("## 🪪 CCCD Label Reviewer — duyệt & sửa nhãn draft")
+        gr.Markdown("## 🪪 CCCD Label Reviewer — " + TITLES[store.mode])
+        with gr.Accordion("Quy ước ghi nhãn", open=store.mode == "second"):
+            gr.Markdown(RULES)
         idx_state = gr.State(0)
 
         with gr.Row():
             with gr.Column(scale=1):
                 image_view = gr.Image(label="Ảnh CCCD", type="filepath", height=420)
                 status_box = gr.Textbox(label="Trạng thái", interactive=False)
-                issue_box = gr.HTML(visible=store.suspect_only)
+                issue_box = gr.HTML(visible=store.mode != "all")
             with gr.Column(scale=1):
                 field_boxes: Dict[str, gr.Textbox] = {
-                    k: gr.Textbox(label=k, lines=2 if "noi" in k or "que" in k else 1)
+                    k: gr.Textbox(label=k, lines=2 if "noi" in k or "que" in k else 1,
+                                  visible=k in shown)
                     for k in ALL_FIELDS
                 }
+                note_box = gr.Textbox(label="Ghi chú (không đọc được, cần hỏi lại...)")
                 with gr.Row():
                     prev_btn = gr.Button("⬅️ Prev")
                     save_btn = gr.Button("💾 Save & Next", variant="primary")
@@ -339,15 +552,18 @@ def build_ui(store: LabelStore) -> gr.Blocks:
             img, fields, status = store.get_fields(idx)
             if note:
                 status = f"{note} | {status}"
-            return [img, status, store.explain(idx), idx] + [fields[k] for k in ALL_FIELDS]
+            return [img, status, store.explain(idx), idx, store.note(idx)] + [fields[k] for k in ALL_FIELDS]
 
         def all_done() -> str:
             left = store.num_unresolved()
             return "🎉 Đã duyệt hết toàn bộ" + (f", còn {left} ảnh có nhãn đáng nghi" if left else "")
 
-        def on_save(idx: int, *values: str) -> list:
+        def on_save(idx: int, note: str, *values: str) -> list:
             edited = dict(zip(ALL_FIELDS, values))
-            store.update_record(idx, edited)
+            try:
+                store.update_record(idx, edited, note)
+            except ValueError as exc:
+                return render(idx, f"⚠️ {exc}")
             store.save_all()
             nxt = store.next_needing(idx, +1)
             if nxt is None:
@@ -378,11 +594,11 @@ def build_ui(store: LabelStore) -> gr.Blocks:
                 return render(idx, all_done())
             return render(idx)
 
-        outputs = [image_view, status_box, issue_box, idx_state] + [field_boxes[k] for k in ALL_FIELDS]
+        outputs = [image_view, status_box, issue_box, idx_state, note_box] + [field_boxes[k] for k in ALL_FIELDS]
 
         save_btn.click(
             on_save,
-            inputs=[idx_state] + [field_boxes[k] for k in ALL_FIELDS],
+            inputs=[idx_state, note_box] + [field_boxes[k] for k in ALL_FIELDS],
             outputs=outputs,
         )
         prev_btn.click(lambda i, f: on_nav(i, f, -1), inputs=[idx_state, only_todo], outputs=outputs)
@@ -417,9 +633,14 @@ def parse_args() -> argparse.Namespace:
         help="Thư mục ảnh MẶT SAU trên máy local (default: data/Back)",
     )
     parser.add_argument(
-        "--suspect_only", action="store_true",
-        help="Chỉ mở ảnh mặt trước có nhãn đáng nghi, xếp theo thẻ",
+        "--mode", choices=MODES, default="all",
+        help="all: cả file; suspect: ảnh mặt trước đáng nghi; back: ảnh thật mặt sau và một mẫu "
+             "ảnh tổng hợp; second: người thứ hai gán tập test; settle: chốt chỗ hai người lệch nhau",
     )
+    parser.add_argument("--provenance", type=Path, default=None,
+                        help="provenance_back.json, cần cho --mode back")
+    parser.add_argument("--split_manifest", type=Path, default=None,
+                        help="card_split.json, cần cho --mode second và settle")
     parser.add_argument("--share", action="store_true", help="Tạo link public (Colab)")
     parser.add_argument(
         "--server_port", type=int, default=None,
@@ -435,7 +656,9 @@ def main() -> None:
         Path(args.image_root),
         front_dir=Path(args.front_dir),
         back_dir=Path(args.back_dir),
-        suspect_only=args.suspect_only,
+        mode=args.mode,
+        provenance=args.provenance,
+        split_manifest=args.split_manifest,
     )
     demo = build_ui(store)
     # Let Gradio serve images stored outside the working directory.
