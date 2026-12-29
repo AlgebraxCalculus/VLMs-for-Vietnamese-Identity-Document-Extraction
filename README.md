@@ -198,7 +198,15 @@ python scripts/compare_seeds.py --side front --result_root result_card \
     --out_dir result_card/summary/front
 ```
 
-`compare_seeds.py` leaves out, and names, any run made on another set of images.
+`compare_seeds.py` leaves out, and names, any run made on another set of images. It also
+reports accuracy with diacritics ignored, back-side accuracy without the constant `noi_cap`,
+the kind of every wrong field (`src/utils/error_analysis.py`), and the labels that every
+fine-tuned model contradicts with the same answer. The same tables for the image-level split:
+
+```bash
+python scripts/error_report.py --result_dir result_back --side back --real_only
+```
+
 `scripts/compare_models.py --report_dir <dir>` still builds the single-seed table of the first
 experiments.
 
@@ -240,7 +248,7 @@ curl -X POST "http://localhost:8000/extract-cccd/?side=auto" \
 ```bash
 python -m src.baselines.field_parser    # parser smoke test, exits non-zero on failure
 python -m src.utils.metrics             # metric sanity check
-python -m unittest discover -s tests -t .   # card split, label tool, training resume, seed comparison, sync
+python -m unittest discover -s tests -t .   # card split, label tool, training resume, seed comparison, error kinds, sync
 ```
 
 ## Notes

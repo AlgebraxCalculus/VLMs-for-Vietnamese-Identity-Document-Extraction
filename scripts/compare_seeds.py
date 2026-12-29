@@ -26,12 +26,16 @@ from src.utils.card_stats import (  # noqa: E402
     bootstrap_ci, card_draws, card_scores, holm, seed_spread, sign_flip_p,
 )
 from src.utils.cccd_schema import SIDE_FIELD, CardSide, infer_side_from_filename  # noqa: E402
+from src.utils.error_analysis import (  # noqa: E402
+    errors_to_markdown, label_suspects, mean_errors, suspects_to_markdown, without_marks,
+)
 from src.utils.metrics import evaluate, safe_parse  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
 FINE_TUNED, ZERO_SHOT, BASELINE = "fine_tuned", "zero_shot", "rule_based"
 RunKey = Tuple[str, str]  # (model_key, mode)
+AUTHORITY_FIELD = "noi_cap"  # one constant string on the back side: it lifts every average
 
 
 class CompareError(RuntimeError):
@@ -126,6 +130,8 @@ def compare(
     stems = sorted(golds)
     gold_list = [golds[s] for s in stems]
     draws = card_draws(len(set(card_of.values())), n_boot, seed)
+    plain_golds = {s: without_marks(g) for s, g in golds.items()}
+    has_authority = any(AUTHORITY_FIELD in g for g in gold_list)
 
     table: Dict[RunKey, dict] = {}
     correct: Dict[RunKey, "object"] = {}
@@ -134,6 +140,8 @@ def compare(
         by_seed = runs[key]
         scored = [card_scores(run["preds"], golds, card_of) for run in by_seed.values()]
         content = [card_scores(run["preds"], golds, card_of, (SIDE_FIELD,)) for run in by_seed.values()]
+        plain = [card_scores({s: without_marks(p) for s, p in run["preds"].items()},
+                             plain_golds, card_of, (SIDE_FIELD,)) for run in by_seed.values()]
         total = scored[0][1]
         correct[key] = sum(c for c, _ in scored) / len(scored)
         full = [evaluate([run["preds"][s] for s in stems], gold_list) for run in by_seed.values()]
@@ -150,6 +158,7 @@ def compare(
             "fa_seed_sd": seed_spread(fa),
             "fa_ci": bootstrap_ci(correct[key], total, draws),
             "fa_content": statistics.fmean(c.sum() / t.sum() for c, t in content),
+            "fa_content_no_marks": statistics.fmean(c.sum() / t.sum() for c, t in plain),
             "cer": statistics.fmean(r.cer for r in full),
             "f1": statistics.fmean(r.f1 for r in full),
             "per_field": {k: statistics.fmean(r.per_field_accuracy[k] for r in full)
@@ -159,6 +168,14 @@ def compare(
             "peak_vram_mb": _mean([r.get("peak_vram_mb") for r in reports]),
             "latency_p50_ms": _mean([(r.get("latency_ms") or {}).get("p50") for r in reports]),
         }
+
+        if has_authority:
+            parts = [card_scores(run["preds"], golds, card_of, (SIDE_FIELD, AUTHORITY_FIELD))
+                     for run in by_seed.values()]
+            hits, count = sum(c for c, _ in parts) / len(parts), parts[0][1]
+            table[key]["fa_no_noi_cap"] = float(hits.sum() / count.sum())
+            table[key]["fa_no_noi_cap_ci"] = bootstrap_ci(hits, count, draws)
+        table[key]["errors"] = mean_errors([run["preds"] for run in by_seed.values()], golds)
 
     tuned = [k for k in table if k[1] == FINE_TUNED]
     rules = [k for k in table if k[1] == BASELINE]
@@ -189,6 +206,8 @@ def compare(
         "n_images": len(golds), "n_cards": len(set(card_of.values())), "n_fields": int(total.sum()),
         "n_boot": n_boot, "seed": seed,
         "runs": {"/".join(k): v for k, v in table.items()}, "tests": tests,
+        "label_suspects": label_suspects(
+            {k[0]: [run["preds"] for run in runs[k].values()] for k in tuned}, golds),
     }
 
 
@@ -244,8 +263,22 @@ def to_markdown(result: dict, side: str) -> str:
         "",
         f"> CI: bootstrap lấy lại mẫu theo thẻ, {result['n_boot']} lần, trên điểm trung bình các seed. "
         "CI chỉ phản ánh việc chọn thẻ vào tập test; dao động do train nằm ở cột độ lệch giữa seed.",
-        "", "## Kiểm định từng cặp", "",
+        "", "## FA trên các trường nội dung", "",
     ]
+    authority = any("fa_no_noi_cap" in r for r in runs)
+    lines += [
+        "| Model | Chế độ | FA bỏ `mat_the` | Không xét dấu | Chênh do dấu |"
+        + (" Bỏ thêm `noi_cap` (CI 95%) |" if authority else ""),
+        "|" + "---|" * (6 if authority else 5),
+    ]
+    for r in runs:
+        exact, plain = r["fa_content"], r["fa_content_no_marks"]
+        line = f"| {r['model_id']} | {r['mode']} | {_pct(exact)} | {_pct(plain)} | {_points(plain - exact)} |"
+        if authority:
+            lo, hi = r["fa_no_noi_cap_ci"]
+            line += f" {_pct(r['fa_no_noi_cap'])} [{_pct(lo)}, {_pct(hi)}] |"
+        lines.append(line)
+    lines += ["", "## Kiểm định từng cặp", ""]
     for title, rows in result["tests"].items():
         lines += [
             f"### {title}", "",
@@ -269,6 +302,9 @@ def to_markdown(result: dict, side: str) -> str:
     ]
     for field in runs[0]["per_field"]:
         lines.append(f"| `{field}` | " + " | ".join(_pct(r["per_field"].get(field)) for r in runs) + " |")
+    lines += ["", "## Phân loại lỗi", "", "Số trường sai trong một lần chạy, trung bình các seed.", "",
+              *errors_to_markdown([(f"{r['model_key']} ({r['mode']})", r["errors"]) for r in runs]),
+              "## Nhãn nghi sai", "", *suspects_to_markdown(result["label_suspects"])]
     for title, items in (("Còn thiếu", result["gaps"]), ("Ghi chú khi đọc kết quả", result["notes"])):
         if items:
             lines += ["", f"## {title}", "", *(f"- {item}" for item in items)]

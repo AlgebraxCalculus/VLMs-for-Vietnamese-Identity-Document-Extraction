@@ -109,6 +109,8 @@ class CompareSeeds(unittest.TestCase):
         self.assertAlmostEqual(row["fa"], 1 - 6 / 72)
         self.assertAlmostEqual(row["fa_content"], 1 - 6 / 48)
         self.assertGreater(row["fa_seed_sd"], 0)
+        self.assertEqual(row["errors"]["ho_va_ten"], {"unrelated": 6.0})
+        self.assertNotIn("fa_no_noi_cap", row)
         self.assertTrue(row["fa_ci"][0] <= row["fa"] <= row["fa_ci"][1])
         self.assertTrue(any("seed 44" in g for g in out["gaps"]))
 
@@ -150,6 +152,22 @@ class CompareSeeds(unittest.TestCase):
         path.write_text(json.dumps(manifest), encoding="utf-8")
         self.write_run("seed42", "qwen", "fine_tuned", bad=set(), train_seed=42)
         self.assertEqual(self.run_cli(), (1, None))
+
+    def test_back_side_is_also_scored_without_the_constant_field(self):
+        label = {"dac_diem_nhan_dang": "Sẹo chấm", "ngay_cap": "01/02/2021", "noi_cap": "CỤC A", "mat_the": "sau"}
+        golds = {f"cccd_back_{i}": label for i in range(4)}
+        preds = {s: {**label, "dac_diem_nhan_dang": "Seo cham"} for s in golds}
+        runs = {(m, cmp.FINE_TUNED): {42: {"preds": preds, "report": {"run": {}}}} for m in ("qwen", "internvl")}
+        out = cmp.compare(runs, golds, {s: s for s in golds}, 200, 1)
+        row = out["runs"]["qwen/fine_tuned"]
+        self.assertAlmostEqual(row["fa_content"], 2 / 3)
+        self.assertAlmostEqual(row["fa_content_no_marks"], 1.0)
+        self.assertAlmostEqual(row["fa_no_noi_cap"], 1 / 2)
+        self.assertEqual(row["errors"]["dac_diem_nhan_dang"], {"diacritic": 4.0})
+        self.assertEqual(len(out["label_suspects"]), 4)
+        text = cmp.to_markdown({**out, "gaps": [], "notes": []}, "back")
+        self.assertIn("Bỏ thêm `noi_cap`", text)
+        self.assertNotIn("Sẹo", text)
 
     def test_uneven_epochs_are_reported(self):
         self.write_run("seed42", "qwen", "fine_tuned", bad=set(), train_seed=42, train_epochs=3)
