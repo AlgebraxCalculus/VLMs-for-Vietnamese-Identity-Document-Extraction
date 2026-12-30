@@ -15,6 +15,7 @@ from PIL import Image, ImageEnhance, ImageFilter
 from tqdm import tqdm
 
 from src.data_pipeline.card_split import load_manifest, split_by_manifest
+from src.models.vlm_registry import preprocess_image
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -111,7 +112,9 @@ def augment_train(
             continue
 
         for i in range(n_aug):
-            aug_img = augment_image(base, rng)
+            # Training applies this same resize on load, so doing it here changes no pixel the
+            # model sees and keeps full-size PNG copies off Drive.
+            aug_img = preprocess_image(augment_image(base, rng))
             aug_name = f"{src.stem}_aug{i}{src.suffix}"
             aug_path = aug_dir / aug_name
             aug_img.save(aug_path, quality=92)

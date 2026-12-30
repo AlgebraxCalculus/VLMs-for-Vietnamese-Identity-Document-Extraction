@@ -1,6 +1,7 @@
 """Card-level split. All identities here are made up."""
 
 import json
+import random
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,7 @@ from PIL import Image, ImageDraw
 
 from src.data_pipeline import card_split as cs
 from src.data_pipeline import prepare_dataset
+from src.models.vlm_registry import preprocess_image
 
 
 def front(i, number, name="Nguyễn Văn A", born="01/02/1990", **extra):
@@ -206,6 +208,19 @@ class PrepareFromAnotherAccount(unittest.TestCase):
         self.assertEqual(read("test"), ["cccd_front_3.png"])
         self.assertEqual([Path(p).name for p in read("train")],
                          ["cccd_front_1.png", "cccd_front_1_aug0.png", "cccd_front_1_aug1.png"])
+
+    def test_augmented_copy_gives_training_the_same_pixels_as_a_full_size_one(self):
+        src = self.root / "Front" / "cccd_front_1.png"
+        Image.effect_noise((1500, 940), 60).convert("RGB").save(src)
+        self.prepare(self.root / "Front")
+        rng = random.Random(42)
+        base = Image.open(src).convert("RGB")
+        for i in range(2):
+            full = preprocess_image(prepare_dataset.augment_image(base, rng))
+            saved = Image.open(self.root / "aug" / f"cccd_front_1_aug{i}.png")
+            self.assertEqual(max(saved.size), 1024)
+            loaded = preprocess_image(saved.convert("RGB"))
+            self.assertEqual((loaded.size, loaded.tobytes()), (full.size, full.tobytes()))
 
     def test_a_wrong_folder_stops_instead_of_dropping_the_augmentation(self):
         with self.assertRaises(SystemExit):
