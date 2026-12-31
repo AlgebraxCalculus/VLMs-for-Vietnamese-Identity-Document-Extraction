@@ -72,6 +72,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--image_root", default=".")
     p.add_argument("--report_path", default="result/eval_report.json")
     p.add_argument("--max_new_tokens", type=int, default=512)
+    p.add_argument("--compute_dtype", default="bfloat16", choices=["float16", "bfloat16"],
+                   help="float16 cho GPU T4, vốn phải giả lập bfloat16 nên rất chậm")
     p.add_argument(
         "--predictions_path",
         default=None,
@@ -98,12 +100,12 @@ def image_token_count(inputs, config) -> int:
         return 0
 
 
-def load_eval_model(base_model: str, adapter_dir: Optional[str], spec: VLMSpec, zero_shot: bool):
+def load_eval_model(base_model: str, adapter_dir: Optional[str], spec: VLMSpec, zero_shot: bool,
+                    compute_dtype: torch.dtype = torch.bfloat16):
     """Load the 4-bit base, plus the LoRA adapter unless running zero-shot."""
     from transformers import AutoModelForImageTextToText
     from peft import PeftModel
 
-    compute_dtype = torch.bfloat16
     base = AutoModelForImageTextToText.from_pretrained(
         base_model,
         quantization_config=build_bnb_config(compute_dtype),
@@ -148,7 +150,8 @@ def main() -> None:
 
     mode = "zero_shot" if args.zero_shot else "fine_tuned"
     logger.info("🔄 Đang tải Model và Processor (4-bit, %s, %s)...", spec.key, mode)
-    model, processor = load_eval_model(base_model, args.adapter_dir, spec, args.zero_shot)
+    model, processor = load_eval_model(base_model, args.adapter_dir, spec, args.zero_shot,
+                                       getattr(torch, args.compute_dtype))
 
     records = load_test(args.test_jsonl)
     image_root = Path(args.image_root)
@@ -268,6 +271,7 @@ def main() -> None:
         "family": spec.family,
         "params_b": spec.params_b,
         "mode": mode,
+        "compute_dtype": args.compute_dtype,
         "adapter_dir": args.adapter_dir,
         "image_max_side": SHARED_IMAGE_MAX_SIDE,
         "max_new_tokens": args.max_new_tokens,

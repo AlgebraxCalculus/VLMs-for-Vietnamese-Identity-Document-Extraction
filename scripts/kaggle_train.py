@@ -123,7 +123,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--deadline", type=float, required=True, help="Giờ dừng, tính theo time.time()")
     p.add_argument("--model_dir", required=True, help="Thư mục base model đã tải")
     p.add_argument("--zero_shot", action="store_true", help="Chấm thêm bản zero-shot")
-    p.add_argument("--save_steps", type=int, default=100)
+    p.add_argument("--save_steps", type=int, default=50)
+    p.add_argument("--compute_dtype", default="bfloat16", choices=("float16", "bfloat16"))
     p.add_argument("--input_root", type=Path, default=Path("/kaggle/input"))
     p.add_argument("--out", type=Path, default=Path("/kaggle/working/Data"))
     p.add_argument("--work", type=Path, default=Path("/tmp/cccd"))
@@ -148,7 +149,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         "--image_root", str(images), "--output_dir", str(run),
         "--model_name", args.model_dir, "--model_key", args.model_key,
         "--epochs", str(args.epochs), "--batch_size", "1", "--grad_accum", "8", "--lr", "1e-4",
-        "--compute_dtype", "bfloat16", "--lora_r", "16", "--lora_alpha", "32",
+        "--compute_dtype", args.compute_dtype, "--lora_r", "16", "--lora_alpha", "32",
         "--seed", str(args.seed), "--save_steps", str(args.save_steps),
     ], args.deadline)
     if not trained:
@@ -166,7 +167,8 @@ def main(argv: Optional[List[str]] = None) -> int:
             continue
         if not run_until([
             "scripts/evaluate.py", "--test_jsonl", str(work / "test.jsonl"), "--base_model", args.model_dir,
-            "--model_key", args.model_key, "--image_root", str(images), "--report_path", str(report), *extra,
+            "--model_key", args.model_key, "--image_root", str(images), "--report_path", str(report),
+            "--compute_dtype", args.compute_dtype, *extra,
         ], args.deadline):
             logger.warning("HẾT GIỜ khi đang chấm %s, phiên sau chấm lại phần này.", report.name)
             return 0
