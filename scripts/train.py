@@ -17,7 +17,7 @@ from torch.utils.data import Dataset
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.models.lora_setup import LoraSettings, load_model_4bit, trainable_params_pct
+from src.models.lora_setup import LoraSettings, float32_layers, load_model_4bit, trainable_params_pct
 from src.models.vlm_registry import (
     SHARED_IMAGE_MAX_SIDE,
     VLMSpec,
@@ -246,7 +246,7 @@ def sha256_file(path: str) -> str:
 
 def build_run_config(args: argparse.Namespace, spec: VLMSpec) -> dict:
     """Everything that must be unchanged for a checkpoint to be resumed."""
-    return {
+    config = {
         "model_key": spec.key,
         # Base name only: the snapshot may sit on Drive in one session, on SSD in the next.
         "model": Path(args.model_name).name,
@@ -263,6 +263,11 @@ def build_run_config(args: argparse.Namespace, spec: VLMSpec) -> dict:
         "train_sha256": sha256_file(args.train_jsonl),
         "val_sha256": sha256_file(args.val_jsonl),
     }
+    # Only when used, so that runs started before this option can still be resumed.
+    layers = float32_layers(spec, args.compute_dtype)
+    if layers:
+        config["float32_layers"] = layers
+    return config
 
 
 def claim_output_dir(out: Path, config: dict) -> None:
@@ -356,6 +361,7 @@ def save_run_meta(out_dir: Path, args: argparse.Namespace, spec: VLMSpec, model)
             "grad_accum": args.grad_accum,
             "effective_batch": args.batch_size * args.grad_accum,
             "compute_dtype": args.compute_dtype,
+            "float32_layers": float32_layers(spec, args.compute_dtype),
             "seed": args.seed,
             "train_sha256": sha256_file(args.train_jsonl),
         },

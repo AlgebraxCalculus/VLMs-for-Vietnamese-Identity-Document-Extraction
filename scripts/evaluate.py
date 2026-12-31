@@ -17,7 +17,7 @@ from tqdm import tqdm
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from src.models.lora_setup import build_bnb_config
+from src.models.lora_setup import build_bnb_config, float32_layers, keep_float32
 from src.models.vlm_registry import (
     SHARED_IMAGE_MAX_SIDE,
     VLMSpec,
@@ -101,18 +101,19 @@ def image_token_count(inputs, config) -> int:
 
 
 def load_eval_model(base_model: str, adapter_dir: Optional[str], spec: VLMSpec, zero_shot: bool,
-                    compute_dtype: torch.dtype = torch.bfloat16):
+                    compute_dtype: str = "bfloat16"):
     """Load the 4-bit base, plus the LoRA adapter unless running zero-shot."""
     from transformers import AutoModelForImageTextToText
     from peft import PeftModel
 
     base = AutoModelForImageTextToText.from_pretrained(
         base_model,
-        quantization_config=build_bnb_config(compute_dtype),
+        quantization_config=build_bnb_config(getattr(torch, compute_dtype)),
         device_map="auto",
-        torch_dtype=compute_dtype,
+        torch_dtype=getattr(torch, compute_dtype),
         trust_remote_code=True,
     )
+    keep_float32(base, float32_layers(spec, compute_dtype))
 
     if zero_shot:
         logger.info("Chế độ ZERO-SHOT: không gắn adapter")
@@ -151,7 +152,7 @@ def main() -> None:
     mode = "zero_shot" if args.zero_shot else "fine_tuned"
     logger.info("🔄 Đang tải Model và Processor (4-bit, %s, %s)...", spec.key, mode)
     model, processor = load_eval_model(base_model, args.adapter_dir, spec, args.zero_shot,
-                                       getattr(torch, args.compute_dtype))
+                                       args.compute_dtype)
 
     records = load_test(args.test_jsonl)
     image_root = Path(args.image_root)
@@ -272,6 +273,7 @@ def main() -> None:
         "params_b": spec.params_b,
         "mode": mode,
         "compute_dtype": args.compute_dtype,
+        "float32_layers": float32_layers(spec, args.compute_dtype),
         "adapter_dir": args.adapter_dir,
         "image_max_side": SHARED_IMAGE_MAX_SIDE,
         "max_new_tokens": args.max_new_tokens,

@@ -43,6 +43,8 @@ class VLMSpec:
     processor_kwargs: Dict[str, Any] = field(default_factory=dict)
     # Vision tower module prefixes: used to freeze them and to block LoRA.
     vision_prefixes: Tuple[str, ...] = ()
+    # Layers whose output overflows float16; computed in float32 when the rest is float16.
+    float32_layers: Tuple[str, ...] = ()
     max_length: int = 1536
     # True for architectures that expand image tokens into the text sequence.
     image_tokens_in_text: bool = True
@@ -80,6 +82,8 @@ REGISTRY: Dict[str, VLMSpec] = {
         # max_pixels=1280*28*28 caps the image at 1280 tokens.
         processor_kwargs={"min_pixels": 256 * 28 * 28, "max_pixels": 1280 * 28 * 28},
         vision_prefixes=("visual",),
+        # Reaches about 74,000 on the card images; float16 stops at 65,504 and gives nan.
+        float32_layers=("visual.blocks.31.mlp.down_proj",),
         # Headroom depends on aspect ratio; a squarer image overflows 1536 and
         # truncates the JSON answer, which shows up as loss = 0.0.
         max_length=2048,

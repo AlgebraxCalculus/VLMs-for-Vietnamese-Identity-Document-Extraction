@@ -82,6 +82,7 @@ def load_model_4bit(settings: LoraSettings, use_gradient_checkpointing: bool = T
         torch_dtype=compute_dtype,
         trust_remote_code=True,
     )
+    keep_float32(model, float32_layers(spec, settings.compute_dtype))
 
     # Pass use_reentrant here and never call gradient_checkpointing_enable() again:
     # a double enable with the default reentrant=True blocks gradient flow.
@@ -129,10 +130,47 @@ def load_model_4bit(settings: LoraSettings, use_gradient_checkpointing: bool = T
             f"Kiểm tra tên module thật của {settings.model_name}."
         )
     assert_no_vision_lora(model, spec)
+    if settings.freeze_vision:
+        skip_vision_graph(model, spec)
 
     processor = load_processor(settings.model_name, spec)
     _check_padding_side(processor)
     return model, processor
+
+
+def float32_layers(spec: VLMSpec, compute_dtype: str) -> List[str]:
+    """Layers to compute in float32 for this run; only float16 is short of range."""
+    return list(spec.float32_layers) if compute_dtype == "float16" else []
+
+
+def keep_float32(model, layers: List[str]) -> None:
+    """Compute `layers` in float32, also under autocast."""
+    def as_float32(module):
+        forward = module.forward
+
+        def run(x):
+            with torch.autocast(x.device.type, enabled=False):
+                return forward(x.float())
+        return run
+
+    modules = dict(model.named_modules())
+    for layer in layers:
+        names = [n for n in modules if n == layer or n.endswith("." + layer)]
+        if len(names) != 1:
+            raise RuntimeError(f"Cần đúng 1 lớp {layer} để giữ ở float32, tìm thấy {len(names)}")
+        module = modules[names[0]]
+        module.compute_dtype, module.compute_type_is_set = torch.float32, True
+        module.forward = as_float32(module)
+        logger.info("Lớp %s tính ở float32", names[0])
+
+
+def skip_vision_graph(model, spec: VLMSpec) -> None:
+    """Run the frozen vision tower without autograd; k-bit preparation otherwise makes it
+    keep activations that nothing uses (about 10 GB for Llama, too much for an L4)."""
+    for name, module in model.named_modules():
+        if name.rsplit(".", 1)[-1] in spec.vision_prefixes:
+            module.forward = torch.no_grad()(module.forward)
+            logger.info("Vision tower %s chạy không lưu đồ thị gradient", name)
 
 
 def _check_padding_side(processor) -> None:
